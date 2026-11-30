@@ -8,20 +8,36 @@ on:
 permissions:
   contents: write
 
+env:
+  # Same pin as ci.yml; bump both files together.
+  UV_VERSION: "0.13.7"
+  UV_SHA256_ARM64: "71279f8d3c67241e807b9d8db872d1bf541579fb9f08b7d1eb1682196d1e57dc"  # pragma: allowlist secret (public release digest)
+  UV_SHA256_X64: "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83"  # pragma: allowlist secret (public release digest)
+  # GitHub's image has no Python 3.13, and requires-python is ">=3.13", so
+  # without this uv downloads the newest CPython it can find (3.15 when this
+  # was written), which uv.lock has no wheels for. CLAUDE.md requires 3.13.
+  UV_PYTHON: "3.13"
+
 jobs:
   publish:
     if: >-
       github.event.pull_request.merged == true &&
       startsWith(github.event.pull_request.head.ref, 'release/v')
-    # Small arm64 pool, as in ci.yml (SCA-477). `inv build` plus `uv build`
-    # of a pure-Python wheel, then tag and release -- the wall clock here is
-    # mostly the GitHub API, which a bigger box does not shorten.
-    #
-    # If this ever grows a container build, move it back to
-    # `scntnms-ephemeral-arm64` in the same commit.
-    runs-on: [self-hosted, scntnms-ephemeral-arm64-small]
+    # GitHub-hosted, as in ci.yml (SCA-556): this public repository's
+    # workflows do not run on our self-hosted fleet.
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - name: Install pinned uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ runner.arch == 'ARM64' && env.UV_SHA256_ARM64 || runner.arch == 'X64' && env.UV_SHA256_X64 || 'unsupported-runner-arch' }}
+          # No Actions cache: an entry is state one run hands to the next, and
+          # pull-request runs (forks included) can write one. Install from the
+          # hash-pinned lockfile every time.
+          enable-cache: false
 
       - name: Install dependencies
         run: uv sync --locked --group build
@@ -29,7 +45,7 @@ jobs:
       - name: Extract version from pyproject.toml
         id: version
         run: |
-          VERSION=$(python -c "import re; print(re.search(r'version\s*=\s*\"([^\"]+)\"', open('pyproject.toml').read()).group(1))")
+          VERSION=$(uv run python -c "import re; print(re.search(r'version\s*=\s*\"([^\"]+)\"', open('pyproject.toml').read()).group(1))")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
