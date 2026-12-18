@@ -601,6 +601,26 @@ def test_lifespan_starts_the_mailbox_refresh_and_cancels_it(monkeypatch) -> None
     assert asyncio.run(run()) == {}
 
 
+def test_lifespan_logs_nothing_when_the_refresh_is_cancelled(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(server, "AuthManager", MagicMock())
+    monkeypatch.setattr(server, "ScantonomousClient", MagicMock())
+
+    async def fake_refresh_loop(api: object, stage: str) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", fake_refresh_loop)
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+
+    async def run() -> None:
+        async with server_instance.lifespan(server_instance):
+            await asyncio.sleep(0)
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+
+    assert [record for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+
 def test_lifespan_starts_no_refresh_for_an_unknown_stage(monkeypatch) -> None:
     started: list[str] = []
 
