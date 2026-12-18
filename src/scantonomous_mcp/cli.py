@@ -254,7 +254,12 @@ def mailbox_hook(ctx: click.Context) -> None:
     finally:
         deadline.cancel()
     if text and gate.acquire(blocking=False):
-        click.echo(text)
+        try:
+            click.echo(text)
+        except OSError:
+            # Standard output is gone (a closed pipe). End with 0 at once, skipping the
+            # interpreter's final flush, which would report the same failure on stderr.
+            os._exit(0)
 
 
 def _end_hook_silently(gate: threading.Lock) -> None:
@@ -307,12 +312,13 @@ def _mailbox_hook_text(stage: str) -> str:
 def _read_hook_input() -> dict[str, object] | None:
     """Read the hook input from standard input.
 
-    :returns: The JSON object, or ``None`` if the input is not one.
+    :returns: The JSON object, or ``None`` if the input is not one, including input that
+        cannot be parsed at all, such as a number with too many digits.
     :rtype: dict[str, object] | None
     """
     try:
         payload = json.loads(click.get_text_stream("stdin").read())
-    except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
+    except (OSError, ValueError, RecursionError):
         return None
     return payload if isinstance(payload, dict) else None
 

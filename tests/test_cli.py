@@ -455,6 +455,66 @@ def test_hook_gives_up_after_its_time_limit(monkeypatch: pytest.MonkeyPatch) -> 
     assert result.output == ""
 
 
+def test_hook_is_silent_on_an_oversized_number_in_its_input() -> None:
+    runner = CliRunner()
+    _write_fresh_cache("dev", (1, REPOSITORY))
+
+    result = runner.invoke(
+        cli.main, ["--stage", "dev", "mailbox-hook"], input='{"session_id": ' + "1" * 5000 + "}"
+    )
+
+    assert result.exit_code == 0
+    assert result.output == ""
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in git is a POSIX shell script")
+def test_hook_exits_0_when_its_output_is_closed(mailbox_home: Path, tmp_path: Path) -> None:
+    mailbox_cache.write_cache(
+        "dev",
+        mailbox_cache.Cache(
+            etag=None,
+            fetched_at=time.time(),
+            items=(
+                mailbox_cache.CachedItem(
+                    id=_finding_id(1),
+                    repository=REPOSITORY,
+                    severity="critical",
+                    created_at=_now_iso(),
+                ),
+            ),
+        ),
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_git = bin_dir / "git"
+    fake_git.write_text("#!/bin/sh\necho git@github.com:Acme/Web.git\n", encoding="utf-8")
+    fake_git.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["SCANTONOMOUS_MAILBOX_HOME"] = str(mailbox_home)
+    script = "from scantonomous_mcp.cli import main\nmain(['--stage', 'dev', 'mailbox-hook'])\n"
+    read_end, write_end = os.pipe()
+    os.close(read_end)
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            input=_hook_input(cwd=str(tmp_path)),
+            stdout=write_end,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            cwd=tmp_path,
+            timeout=60,
+            check=False,
+        )
+    finally:
+        os.close(write_end)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+
+
 def test_login_and_logout_clear_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     events: list[str] = []
