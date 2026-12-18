@@ -739,7 +739,7 @@ def create_server(client_id: str, stage: str = "dev") -> Server:
                     "platform sent to this account's mailbox. Each item has id (the "
                     "finding_id), repository, severity and created_at, and the finding's "
                     "title, state and file_path; more counts the items beyond limit. An "
-                    "item whose finding is no longer open is acknowledged and left out. "
+                    "item whose finding is gone or closed is acknowledged and left out. "
                     "Call get_finding with an id for the full details."
                 ),
                 inputSchema={
