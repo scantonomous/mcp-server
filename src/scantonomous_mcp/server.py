@@ -64,12 +64,33 @@ def _format_tool_result(result: dict) -> str:
     )
 
 
+def _log_refresh_end(task: asyncio.Task[None]) -> None:
+    """Log, by its type name only, the exception that ended the refresh *task*.
+
+    A done-callback. A cancelled task, or one that returned, logs nothing. The
+    exception's message is left out, since it can carry text from a token answer or a
+    URL.
+
+    :param task: The refresh task, already done.
+    """
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.warning("Mailbox refresh stopped: %s", type(error).__name__)
+
+
 async def _stop(task: asyncio.Task[None]) -> None:
     """Cancel *task* and wait for it; only the task's own cancellation passes silently.
+
+    A task that has already ended is left as it is: its exception, if any, was logged by
+    :func:`_log_refresh_end` and is not raised here.
 
     :param task: The background task to stop.
     :raises asyncio.CancelledError: If the caller itself is being cancelled.
     """
+    if task.done():
+        return
     task.cancel()
     try:
         await task
@@ -96,6 +117,7 @@ def create_server(client_id: str, stage: str = "dev") -> Server:
             yield {}
             return
         task = asyncio.create_task(mailbox_refresh.refresh_loop(api, stage))
+        task.add_done_callback(_log_refresh_end)
         try:
             yield {}
         finally:

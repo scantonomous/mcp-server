@@ -5,6 +5,10 @@ this module is what writes it. While prompts are arriving (the hook recorded a r
 :data:`HOOK_RECENT_SECONDS`), a running server asks ``GET /mailbox`` with the cached ETag at
 most once every :data:`REFRESH_SECONDS`. The file's ``fetched_at`` is the clock, so several
 server processes on one machine together ask about once in that time.
+
+One known limit: if an acknowledgement drops an item from the cache while a refresh's
+request is still on its way, that refresh's write can put the item back. The next
+refresh corrects it.
 """
 
 from __future__ import annotations

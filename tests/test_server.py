@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from unittest.mock import AsyncMock, MagicMock
 
@@ -616,3 +617,58 @@ def test_lifespan_starts_no_refresh_for_an_unknown_stage(monkeypatch) -> None:
 
     assert asyncio.run(run()) == {}
     assert started == []
+
+
+async def _refresh_loop_that_fails(api: object, stage: str) -> None:
+    raise KeyError("secret-text")
+
+
+def test_lifespan_logs_a_refresh_that_ended_by_an_error(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(server, "AuthManager", MagicMock())
+    monkeypatch.setattr(server, "ScantonomousClient", MagicMock())
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", _refresh_loop_that_fails)
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+
+    async def run() -> None:
+        async with server_instance.lifespan(server_instance):
+            for _ in range(3):
+                await asyncio.sleep(0)
+            warnings = [
+                record
+                for record in caplog.records
+                if record.name == server.logger.name and record.levelno == logging.WARNING
+            ]
+            assert len(warnings) == 1
+            assert "KeyError" in warnings[0].getMessage()
+            assert "secret-text" not in warnings[0].getMessage()
+            assert warnings[0].exc_info is None
+
+    with caplog.at_level(logging.WARNING, logger=server.logger.name):
+        asyncio.run(run())
+
+
+def test_lifespan_ends_cleanly_after_the_refresh_died(monkeypatch) -> None:
+    monkeypatch.setattr(server, "AuthManager", MagicMock())
+    monkeypatch.setattr(server, "ScantonomousClient", MagicMock())
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", _refresh_loop_that_fails)
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+
+    async def run() -> object:
+        async with server_instance.lifespan(server_instance) as context:
+            for _ in range(3):
+                await asyncio.sleep(0)
+        return context
+
+    assert asyncio.run(run()) == {}
+
+
+def test_stop_returns_for_a_task_that_already_ended() -> None:
+    async def run() -> object:
+        task = asyncio.create_task(_refresh_loop_that_fails(None, "dev"))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert task.done()
+        assert isinstance(task.exception(), KeyError)
+        return await server._stop(task)
+
+    assert asyncio.run(run()) is None
