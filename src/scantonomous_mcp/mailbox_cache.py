@@ -164,6 +164,9 @@ def write_cache(stage: str, cache: Cache) -> None:
 def drop_items(stage: str, ids: Iterable[str]) -> None:
     """Remove items from a stage's cache; nothing happens if there is no cache.
 
+    When an item is removed, the cache is written without its ETag, because it no longer
+    matches the list that ETag stands for, so the next refresh asks for the full list.
+
     :param stage: One of :data:`STAGES`.
     :param ids: Finding ids to remove.
     :raises ValueError: If *stage* is not in :data:`STAGES`.
@@ -174,7 +177,9 @@ def drop_items(stage: str, ids: Iterable[str]) -> None:
         return
     dropped = frozenset(ids)
     kept = tuple(item for item in cache.items if item.id not in dropped)
-    write_cache(stage, Cache(etag=cache.etag, fetched_at=cache.fetched_at, items=kept))
+    if len(kept) == len(cache.items):
+        return
+    write_cache(stage, Cache(etag=None, fetched_at=cache.fetched_at, items=kept))
 
 
 def clear(stage: str) -> None:

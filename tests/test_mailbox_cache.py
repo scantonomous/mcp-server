@@ -389,9 +389,7 @@ def test_drop_items_and_clear() -> None:
 
     mailbox_cache.drop_items("dev", [first.id, third.id, _finding_id(99)])
 
-    assert mailbox_cache.read_cache("dev") == Cache(
-        etag='"tag-3"', fetched_at=NOW, items=(second,)
-    )
+    assert mailbox_cache.read_cache("dev") == Cache(etag=None, fetched_at=NOW, items=(second,))
     mailbox_cache.drop_items("prod", [first.id])
     assert mailbox_cache.read_cache("prod") is None
 
@@ -405,6 +403,26 @@ def test_drop_items_and_clear() -> None:
 
     assert not mailbox_cache.mailbox_dir("dev").exists()
     assert mailbox_cache.read_cache("beta") == Cache(etag=None, fetched_at=NOW, items=(first,))
+
+
+def test_drop_items_forgets_the_etag() -> None:
+    first, second, third = _item(1), _item(2), _item(3)
+    mailbox_cache.write_cache(
+        "dev", Cache(etag='"tag-3"', fetched_at=NOW, items=(first, second, third))
+    )
+
+    mailbox_cache.drop_items("dev", [second.id, _finding_id(99)])
+
+    assert mailbox_cache.read_cache("dev") == Cache(
+        etag=None, fetched_at=NOW, items=(first, third)
+    )
+
+    untouched = Cache(etag='"tag-4"', fetched_at=NOW, items=(first, second))
+    mailbox_cache.write_cache("beta", untouched)
+
+    mailbox_cache.drop_items("beta", [_finding_id(98), _finding_id(99)])
+
+    assert mailbox_cache.read_cache("beta") == untouched
 
 
 @pytest.mark.parametrize(
