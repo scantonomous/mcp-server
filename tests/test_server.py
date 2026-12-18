@@ -239,6 +239,18 @@ def test_call_tool_formats_success_as_json(monkeypatch) -> None:
     assert dispatch.await_args.args[1:] == ("get_scan", {"scan_id": "scan-1"}, "dev")
 
 
+def test_call_tool_passes_the_server_stage_to_dispatch(monkeypatch) -> None:
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+    asyncio.run(_list_tools(server_instance))
+    dispatch = AsyncMock(return_value={"items": [], "more": 0})
+    monkeypatch.setattr(server, "_dispatch_tool", dispatch)
+
+    result = asyncio.run(_call_tool(server_instance, "list_mailbox", {}))
+
+    assert result.root.isError is False
+    assert dispatch.await_args.args[1:] == ("list_mailbox", {}, "beta")
+
+
 def test_format_tool_result_wraps_payload_in_untrusted_data_fence() -> None:
     """SCA-47: successful tool results carry free-text derived from scanned
     source (finding titles, descriptions, code evidence). Serialize them inside

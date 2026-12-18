@@ -235,6 +235,62 @@ def test_list_refuses_a_bad_limit_before_any_request(limit: object) -> None:
     assert api.gets == []
 
 
+@pytest.mark.parametrize("limit", [1, 100])
+def test_list_accepts_the_limits_at_the_edges(limit: int) -> None:
+    count = 101
+    api = FakeApi(
+        mailbox_answer={"items": [_entry(n) for n in range(1, count + 1)]},
+        findings={_finding_id(n): _finding(n) for n in range(1, count + 1)},
+    )
+
+    result = mailbox.list_mailbox(_api(api), STAGE, limit=limit)
+
+    assert len(result["items"]) == limit
+    assert result["more"] == count - limit
+
+
+@pytest.mark.parametrize("finding", [[], None], ids=["list", "none"])
+def test_list_refuses_a_finding_answer_that_is_not_an_object(finding: object) -> None:
+    _seed_cache(1)
+    api = FakeApi(mailbox_answer={"items": [_entry(1)]}, findings={_finding_id(1): finding})
+
+    with pytest.raises(ValueError, match=_finding_id(1)):
+        mailbox.list_mailbox(_api(api), STAGE)
+
+    assert api.posts == []
+    assert _cached_ids() == [_finding_id(1)]
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [{"title": "t"}, {"state": None}, {"state": 7}],
+    ids=["no-state", "null-state", "number-state"],
+)
+def test_list_refuses_a_finding_answer_without_a_text_state(finding: object) -> None:
+    _seed_cache(1)
+    api = FakeApi(mailbox_answer={"items": [_entry(1)]}, findings={_finding_id(1): finding})
+
+    with pytest.raises(ValueError, match=_finding_id(1)):
+        mailbox.list_mailbox(_api(api), STAGE)
+
+    assert api.posts == []
+    assert _cached_ids() == [_finding_id(1)]
+
+
+def test_list_acknowledges_a_finding_in_an_unknown_state() -> None:
+    _seed_cache(1, 2)
+    api = FakeApi(
+        mailbox_answer={"items": [_entry(1), _entry(2)]},
+        findings={_finding_id(1): _finding(1, state="archived"), _finding_id(2): _finding(2)},
+    )
+
+    result = mailbox.list_mailbox(_api(api), STAGE)
+
+    assert [item["id"] for item in result["items"]] == [_finding_id(2)]
+    assert api.posts == [f"/mailbox/{_finding_id(1)}/ack"]
+    assert _cached_ids() == [_finding_id(2)]
+
+
 @pytest.mark.parametrize(
     "answer",
     [None, [], "items", {"version": 1}, {"items": {"id": "x"}}, {"items": None}],
@@ -350,6 +406,15 @@ def test_ack_refuses_bad_input_before_any_request(finding_ids: object) -> None:
 
     with pytest.raises(ValueError, match="finding_ids"):
         mailbox.ack_mailbox_item(_api(api), STAGE, cast(list[str], finding_ids))
+
+    assert api.posts == []
+
+
+def test_ack_names_a_scanner_observation_id() -> None:
+    api = FakeApi()
+
+    with pytest.raises(ValueError, match="scanner observation id"):
+        mailbox.ack_mailbox_item(_api(api), STAGE, ["scntnms:finding:0123456789abcdef"])
 
     assert api.posts == []
 

@@ -38,7 +38,9 @@ def list_mailbox(client: ScantonomousClient, stage: str, limit: int = 20) -> dic
         counts the valid entries beyond the first *limit*.
     :rtype: dict[str, Any]
     :raises ValueError: If *limit* is not an integer from 1 to 100 (before any request),
-        or the mailbox or a finding answer is not an object.
+        if the mailbox answer is not an object with a list of items, or if a finding
+        answer is not an object or has no text ``state``; nothing is acknowledged for
+        that finding then.
     :raises ApiError: If a request fails, other than a finding's 404.
     """
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIST_LIMIT:
@@ -108,7 +110,11 @@ def _has_valid_id(entry: object) -> bool:
 def _open_finding(client: ScantonomousClient, finding_id: str) -> dict[str, Any] | None:
     """Return the finding if it is still open, or ``None`` if it is gone or closed.
 
-    :raises ValueError: If the finding answer is not an object.
+    A finding whose ``state`` is text outside :data:`OPEN_STATES`, including a state this
+    client does not know, counts as closed.
+
+    :raises ValueError: If the finding answer is not an object, or its ``state`` is not
+        text, since neither says the finding is closed.
     :raises ApiError: If the read fails with a status other than 404.
     """
     try:
@@ -119,7 +125,10 @@ def _open_finding(client: ScantonomousClient, finding_id: str) -> dict[str, Any]
         raise
     if not isinstance(finding, dict):
         raise ValueError(f"The answer for finding {finding_id} is not an object.")
-    return finding if finding.get("state") in OPEN_STATES else None
+    state = finding.get("state")
+    if not isinstance(state, str):
+        raise ValueError(f"The answer for finding {finding_id} has no text state.")
+    return finding if state in OPEN_STATES else None
 
 
 def _checked_ids(finding_ids: object) -> list[str]:
