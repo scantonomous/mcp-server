@@ -143,6 +143,8 @@ scantonomous-mcp --stage dev logout
 | `triage_finding` | Mark finding as fixed/FP/not_production/accepted/will_fix/duplicate |
 | `set_finding_label` | Label a finding Exploitable or Hardening (clears a Noise Reduction Needs review block) |
 | `get_findings_summary` | Severity and state statistics |
+| `list_mailbox` | Security mailbox items not yet acknowledged, with each finding's title and state |
+| `ack_mailbox_item` | Acknowledge mailbox items after telling the user (1 to 25 ids) |
 
 ## CLI Reference
 

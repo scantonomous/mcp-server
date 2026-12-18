@@ -84,6 +84,8 @@ def _forget_mailboxes() -> None:
     The keyring holds one credential for all stages, so a login or a logout on any stage
     changes the account behind every stage's cache. Servers are stopped first because a
     running one keeps the old account's tokens in memory and would write its cache back.
+    Where running servers cannot be found (no ``pgrep``, as on Windows), one left running
+    keeps writing the earlier account's items until it is restarted.
     """
     _stop_servers()
     for stage in sorted(mailbox_cache.STAGES):
