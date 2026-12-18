@@ -91,6 +91,18 @@ def test_kill_stale_servers_returns_zero_when_pgrep_is_missing(
     assert cli._kill_stale_servers() == 0
 
 
+def _pgrep_cannot_be_run(*_args: object, **_kwargs: object) -> None:
+    raise PermissionError("pgrep")
+
+
+def test_kill_stale_servers_returns_zero_when_pgrep_cannot_be_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli.subprocess, "run", _pgrep_cannot_be_run)
+
+    assert cli._kill_stale_servers() == 0
+
+
 def test_login_uses_default_prod_stage(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     calls: dict[str, object] = {}
@@ -585,6 +597,33 @@ def test_login_and_logout_clear_the_cache(monkeypatch: pytest.MonkeyPatch) -> No
         assert events == expected
         for stage in mailbox_cache.STAGES:
             assert not mailbox_cache.mailbox_dir(stage).exists()
+
+
+def test_logout_clears_the_cache_when_pgrep_cannot_be_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = CliRunner()
+    events: list[str] = []
+
+    class DummyManager:
+        def __init__(self, client_id: str, stage: str) -> None:
+            self.stage = stage
+
+        def logout(self) -> None:
+            events.append("logout")
+
+    monkeypatch.setattr(auth, "AuthManager", DummyManager)
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
+    monkeypatch.setattr(cli.subprocess, "run", _pgrep_cannot_be_run)
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    _write_fresh_cache("prod", (1, REPOSITORY))
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "logout"])
+
+    assert result.exit_code == 0, result.output
+    assert events == ["logout"]
+    for stage in mailbox_cache.STAGES:
+        assert not mailbox_cache.mailbox_dir(stage).exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in git is a POSIX shell script")

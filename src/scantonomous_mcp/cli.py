@@ -45,8 +45,8 @@ def _kill_stale_servers() -> int:
                 killed += 1
             except (ProcessLookupError, PermissionError):
                 pass
-    except FileNotFoundError:
-        pass  # pgrep not available (Windows)
+    except OSError:
+        pass  # pgrep is missing (Windows) or cannot be run
     return killed
 
 
