@@ -3,6 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -11,13 +17,21 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from scantonomous_mcp import cli
+from scantonomous_mcp import auth, cli, mailbox_cache
+
+
+@pytest.fixture(autouse=True)
+def mailbox_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep every test's mailbox directory inside its own temporary directory."""
+    home = tmp_path / "mailbox-home"
+    monkeypatch.setenv("SCANTONOMOUS_MAILBOX_HOME", str(home))
+    return home
 
 
 def test_require_client_id_prefers_explicit_value(monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = SimpleNamespace(obj={"client_id": "explicit-client", "stage": "beta"})
     get_default_client_id = MagicMock(return_value="default-client")
-    monkeypatch.setattr(cli, "get_default_client_id", get_default_client_id)
+    monkeypatch.setattr(auth, "get_default_client_id", get_default_client_id)
 
     assert cli._require_client_id(ctx) == "explicit-client"
     get_default_client_id.assert_not_called()
@@ -25,7 +39,7 @@ def test_require_client_id_prefers_explicit_value(monkeypatch: pytest.MonkeyPatc
 
 def test_require_client_id_falls_back_to_stage_default(monkeypatch: pytest.MonkeyPatch) -> None:
     ctx = SimpleNamespace(obj={"client_id": None, "stage": "beta"})
-    monkeypatch.setattr(cli, "get_default_client_id", lambda stage: f"{stage}-client")
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
 
     assert cli._require_client_id(ctx) == "beta-client"
 
@@ -35,7 +49,7 @@ def test_require_client_id_exits_when_missing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     ctx = SimpleNamespace(obj={"client_id": None, "stage": "missing"})
-    monkeypatch.setattr(cli, "get_default_client_id", lambda _stage: None)
+    monkeypatch.setattr(auth, "get_default_client_id", lambda _stage: None)
 
     with pytest.raises(SystemExit) as exc_info:
         cli._require_client_id(ctx)
@@ -88,9 +102,9 @@ def test_login_uses_default_prod_stage(monkeypatch: pytest.MonkeyPatch) -> None:
         def login(self) -> None:
             calls["login"] = True
 
-    monkeypatch.setattr(cli, "AuthManager", DummyManager)
+    monkeypatch.setattr(auth, "AuthManager", DummyManager)
     monkeypatch.setattr(cli, "_kill_stale_servers", lambda: 0)
-    monkeypatch.setattr(cli, "get_default_client_id", lambda stage: f"{stage}-client")
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
 
     result = runner.invoke(cli.main, ["login"])
 
@@ -113,7 +127,8 @@ def test_logout_constructs_auth_manager(monkeypatch: pytest.MonkeyPatch) -> None
         def logout(self) -> None:
             calls["logout"] = True
 
-    monkeypatch.setattr(cli, "AuthManager", DummyManager)
+    monkeypatch.setattr(auth, "AuthManager", DummyManager)
+    monkeypatch.setattr(cli, "_kill_stale_servers", lambda: 0)
 
     result = runner.invoke(cli.main, ["--stage", "beta", "--client-id", "explicit", "logout"])
 
@@ -136,7 +151,7 @@ def test_status_reports_authenticated(monkeypatch: pytest.MonkeyPatch) -> None:
         def get_access_token(self) -> str:
             return "token"
 
-    monkeypatch.setattr(cli, "AuthManager", DummyManager)
+    monkeypatch.setattr(auth, "AuthManager", DummyManager)
 
     result = runner.invoke(cli.main, ["--client-id", "explicit", "status"])
 
@@ -153,9 +168,9 @@ def test_status_reports_auth_failure(monkeypatch: pytest.MonkeyPatch) -> None:
             self.stage = stage
 
         def get_access_token(self) -> str:
-            raise cli.AuthError("missing login")
+            raise auth.AuthError("missing login")
 
-    monkeypatch.setattr(cli, "AuthManager", DummyManager)
+    monkeypatch.setattr(auth, "AuthManager", DummyManager)
 
     result = runner.invoke(cli.main, ["--client-id", "explicit", "status"])
 
@@ -185,7 +200,7 @@ def test_serve_creates_server_and_runs_stdio_transport(monkeypatch: pytest.Monke
         async def __aexit__(self, exc_type, exc, tb) -> bool:
             return False
 
-    monkeypatch.setattr(cli, "get_default_client_id", lambda stage: f"{stage}-client")
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
     monkeypatch.setattr(
         "scantonomous_mcp.server.create_server",
         lambda client_id, stage: (
@@ -219,7 +234,7 @@ def test_init_writes_global_config_without_explicit_client_id(
         encoding="utf-8",
     )
     monkeypatch.setattr(cli, "_kill_stale_servers", lambda: 0)
-    monkeypatch.setattr(cli, "get_default_client_id", lambda stage: f"{stage}-client")
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
     monkeypatch.setattr(cli.os.path, "expanduser", lambda _path: str(config_path))
 
     result = runner.invoke(cli.main, ["init"])
@@ -265,3 +280,236 @@ def test_init_writes_local_config_with_explicit_client_id(
             }
         },
     }
+
+
+REPOSITORY = "github.com/acme/web"
+
+
+def _finding_id(number: int) -> str:
+    return f"fnd_{number:024x}"
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _write_fresh_cache(stage: str, *items: tuple[int, str]) -> None:
+    mailbox_cache.write_cache(
+        stage,
+        mailbox_cache.Cache(
+            etag=None,
+            fetched_at=time.time(),
+            items=tuple(
+                mailbox_cache.CachedItem(
+                    id=_finding_id(number),
+                    repository=repository,
+                    severity="high",
+                    created_at=_now_iso(),
+                )
+                for number, repository in items
+            ),
+        ),
+    )
+
+
+def _fake_git(remote: str, calls: list[dict[str, object]]):
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append({"args": args, **kwargs})
+        return subprocess.CompletedProcess(args, 0, stdout=remote + "\n", stderr="")
+
+    return run
+
+
+def _hook_input(session_id: object = "session-1", cwd: object = "/work/web") -> str:
+    return json.dumps({"session_id": session_id, "cwd": cwd, "prompt": "hello"})
+
+
+def test_hook_prints_for_its_repository_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = CliRunner()
+    _write_fresh_cache("dev", (1, REPOSITORY), (2, "github.com/acme/api"))
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
+
+    first = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
+
+    assert first.exit_code == 0
+    assert _finding_id(1) in first.output
+    assert _finding_id(2) not in first.output
+    assert first.output.startswith(
+        "Scantonomous security mailbox: 1 new item for this repository (1 high).\n"
+    )
+    assert calls[0]["args"] == ["git", "-C", "/work/web", "remote", "get-url", "origin"]
+    assert calls[0]["timeout"] == 2
+    assert calls[0].get("shell", False) is False
+    assert mailbox_cache.hook_ran_within("dev", 60, now=time.time())
+
+    second = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
+
+    assert second.exit_code == 0
+    assert second.output == ""
+
+
+def test_hook_falls_back_to_unknown_session_and_working_directory(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    runner = CliRunner()
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli.subprocess, "run", _fake_git("https://github.com/acme/web", calls))
+    monkeypatch.chdir(tmp_path)
+
+    result = runner.invoke(
+        cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input(session_id=7, cwd="")
+    )
+
+    assert result.exit_code == 0
+    assert _finding_id(1) in result.output
+    assert calls[0]["args"] == ["git", "-C", str(tmp_path), "remote", "get-url", "origin"]
+    told = mailbox_cache.mailbox_dir("dev") / "told"
+    assert [marker.name.split("-fnd_")[0] for marker in told.iterdir()] == ["unknown"]
+
+
+def test_hook_is_silent_on_trouble(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = CliRunner()
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
+
+    def invoke(stdin: str, *args: str) -> None:
+        result = runner.invoke(cli.main, [*args, "mailbox-hook"], input=stdin)
+        assert result.exit_code == 0, result.output
+        assert result.output == ""
+        assert result.exception is None or isinstance(result.exception, SystemExit)
+
+    invoke(_hook_input(), "--stage", "dev")  # no cache
+
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    invoke("{not json", "--stage", "dev")
+    invoke("[1, 2]", "--stage", "dev")
+    invoke(_hook_input(), "--stage", "staging")
+
+    def git_missing(*_args: object, **_kwargs: object) -> None:
+        raise FileNotFoundError("git")
+
+    def git_hangs(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(cmd="git", timeout=2)
+
+    def no_remote(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 2, stdout="", stderr="error: No such remote")
+
+    for failing_git in (git_missing, git_hangs, no_remote):
+        monkeypatch.setattr(cli.subprocess, "run", failing_git)
+        invoke(_hook_input(), "--stage", "dev")
+
+    monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
+    directory = mailbox_cache.mailbox_dir("dev")
+    (directory / "told").write_text("not a directory", encoding="utf-8")
+    invoke(_hook_input(), "--stage", "dev")  # a marker cannot be made
+
+
+def test_hook_gives_up_after_its_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = CliRunner()
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    exits: list[int] = []
+    expired = threading.Event()
+
+    def record_exit(code: int) -> None:
+        exits.append(code)
+        expired.set()
+
+    def slow_git(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        expired.wait(timeout=5)
+        return subprocess.CompletedProcess(args, 0, stdout="git@github.com:Acme/Web.git\n")
+
+    monkeypatch.setattr(cli, "HOOK_TIME_LIMIT_SECONDS", 0.05)
+    monkeypatch.setattr(cli.os, "_exit", record_exit)
+    monkeypatch.setattr(cli.subprocess, "run", slow_git)
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
+
+    assert exits == [0]
+    assert result.exit_code == 0
+    assert result.output == ""
+
+
+def test_login_and_logout_clear_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = CliRunner()
+    events: list[str] = []
+
+    class DummyManager:
+        def __init__(self, client_id: str, stage: str) -> None:
+            self.stage = stage
+
+        def login(self) -> None:
+            events.append("login")
+
+        def logout(self) -> None:
+            events.append("logout")
+
+    real_clear = mailbox_cache.clear
+
+    def recording_clear(stage: str) -> None:
+        events.append(f"clear:{stage}")
+        real_clear(stage)
+
+    def recording_kill() -> int:
+        events.append("kill")
+        return 0
+
+    monkeypatch.setattr(auth, "AuthManager", DummyManager)
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
+    monkeypatch.setattr(cli, "_kill_stale_servers", recording_kill)
+    monkeypatch.setattr(mailbox_cache, "clear", recording_clear)
+    clears = [f"clear:{stage}" for stage in sorted(mailbox_cache.STAGES)]
+
+    for command, expected in (
+        ("login", ["kill", "login", "kill", *clears]),
+        ("logout", ["logout", "kill", *clears]),
+    ):
+        events.clear()
+        for stage in mailbox_cache.STAGES:
+            _write_fresh_cache(stage, (1, REPOSITORY))
+
+        result = runner.invoke(cli.main, ["--stage", "dev", command])
+
+        assert result.exit_code == 0, result.output
+        assert events == expected
+        for stage in mailbox_cache.STAGES:
+            assert not mailbox_cache.mailbox_dir(stage).exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in git is a POSIX shell script")
+def test_hook_loads_no_credential_code(mailbox_home: Path, tmp_path: Path) -> None:
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_git = bin_dir / "git"
+    fake_git.write_text("#!/bin/sh\necho git@github.com:Acme/Web.git\n", encoding="utf-8")
+    fake_git.chmod(0o755)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["SCANTONOMOUS_MAILBOX_HOME"] = str(mailbox_home)
+    script = (
+        "import json, sys\n"
+        "from scantonomous_mcp import cli\n"
+        "cli.main.main(args=['--stage', 'dev', 'mailbox-hook'], standalone_mode=False)\n"
+        "print(json.dumps(sorted(sys.modules)))\n"
+    )
+
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        input=_hook_input(cwd=str(tmp_path)),
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    *hook_lines, modules_line = result.stdout.splitlines()
+    assert _finding_id(1) in "\n".join(hook_lines)
+    modules = set(json.loads(modules_line))
+    assert "scantonomous_mcp.cli" in modules
+    assert not {"keyring", "httpx", "scantonomous_mcp.auth"} & modules
