@@ -647,6 +647,35 @@ def test_logout_clears_the_cache_when_pgrep_cannot_be_run(
         assert not mailbox_cache.mailbox_dir(stage).exists()
 
 
+def test_logout_keeps_a_mailbox_reached_through_a_link(
+    mailbox_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = CliRunner()
+
+    class DummyManager:
+        def __init__(self, client_id: str, stage: str) -> None:
+            self.stage = stage
+
+        def logout(self) -> None:
+            pass
+
+    monkeypatch.setattr(auth, "AuthManager", DummyManager)
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
+    monkeypatch.setattr(cli, "_kill_stale_servers", lambda: 0)
+    elsewhere = tmp_path / "elsewhere"
+    notes = elsewhere / "dev" / "notes.txt"
+    notes.parent.mkdir(parents=True)
+    notes.write_text("keep me", encoding="utf-8")
+    (mailbox_home / ".scantonomous").mkdir(parents=True)
+    (mailbox_home / ".scantonomous" / "mailbox").symlink_to(elsewhere, target_is_directory=True)
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "logout"])
+
+    assert result.exit_code == 0, result.output
+    assert "Could not clear the dev mailbox cache" in result.output
+    assert notes.exists()
+
+
 @pytest.mark.skipif(os.name == "nt", reason="the stand-in git is a POSIX shell script")
 def test_hook_loads_no_credential_code(mailbox_home: Path, tmp_path: Path) -> None:
     _write_fresh_cache("dev", (1, REPOSITORY))

@@ -383,3 +383,42 @@ def test_drop_items_and_clear() -> None:
 
     assert not mailbox_cache.mailbox_dir("dev").exists()
     assert mailbox_cache.read_cache("beta") == Cache(etag=None, fetched_at=NOW, items=(first,))
+
+
+@pytest.mark.parametrize(
+    ("link", "target", "notes"),
+    [
+        (".scantonomous/mailbox", "projects", "projects/dev/notes.txt"),
+        (".scantonomous", "elsewhere", "elsewhere/mailbox/dev/notes.txt"),
+    ],
+    ids=["mailbox-is-a-link", "scantonomous-is-a-link"],
+)
+def test_clear_refuses_a_directory_reached_through_a_link(
+    mailbox_home: Path, link: str, target: str, notes: str
+) -> None:
+    notes_file = mailbox_home / notes
+    notes_file.parent.mkdir(parents=True)
+    notes_file.write_text("keep me", encoding="utf-8")
+    link_path = mailbox_home / link
+    link_path.parent.mkdir(parents=True, exist_ok=True)
+    link_path.symlink_to(mailbox_home / target, target_is_directory=True)
+
+    with pytest.raises(OSError, match="link"):
+        mailbox_cache.clear("dev")
+
+    assert notes_file.exists()
+
+
+def test_clear_works_when_the_home_is_reached_through_a_link(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_home = tmp_path / "real-home"
+    real_home.mkdir()
+    linked_home = tmp_path / "linked-home"
+    linked_home.symlink_to(real_home, target_is_directory=True)
+    monkeypatch.setenv("SCANTONOMOUS_MAILBOX_HOME", str(linked_home))
+    mailbox_cache.write_cache("dev", Cache(etag=None, fetched_at=NOW, items=(_item(1),)))
+
+    mailbox_cache.clear("dev")
+
+    assert not mailbox_cache.mailbox_dir("dev").exists()

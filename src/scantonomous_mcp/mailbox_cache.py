@@ -180,10 +180,15 @@ def clear(stage: str) -> None:
 
     :param stage: One of :data:`STAGES`.
     :raises ValueError: If *stage* is not in :data:`STAGES`.
-    :raises OSError: If the directory exists and cannot be deleted.
+    :raises OSError: If the directory is reached through a link below the home directory
+        (nothing is deleted then), or if it exists and cannot be deleted.
     """
+    directory = mailbox_dir(stage)
+    home = directory.parent.parent.parent
+    if directory.resolve() != home.resolve() / ".scantonomous" / "mailbox" / stage:
+        raise OSError(f"{directory} is reached through a link and was not deleted")
     try:
-        shutil.rmtree(mailbox_dir(stage))
+        shutil.rmtree(directory)
     except FileNotFoundError:
         pass
 
