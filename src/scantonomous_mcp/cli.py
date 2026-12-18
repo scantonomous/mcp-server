@@ -245,13 +245,18 @@ def mailbox_hook(ctx: click.Context) -> None:
 
     Reads the client's hook input (one JSON object) from standard input and prints a
     short notice about the cached mailbox items of the session's repository that this
-    session has not been told, or nothing. It reads no credential, uses no network, and
-    exits 0 on every path, giving up after ``HOOK_TIME_LIMIT_SECONDS``.
+    session has not been told, or nothing. It reads no credential and uses no network. On
+    the troubles it expects (bad or closed input, no git, no remote, no cache, a full disk,
+    a closed output, a time limit that cannot be started) it prints nothing and exits 0,
+    and it gives up after ``HOOK_TIME_LIMIT_SECONDS``.
     """
     gate = threading.Lock()
     deadline = threading.Timer(HOOK_TIME_LIMIT_SECONDS, _end_hook_silently, args=(gate,))
     deadline.daemon = True
-    deadline.start()
+    try:
+        deadline.start()
+    except RuntimeError:
+        return  # no thread for the time limit: do not go on without it
     try:
         text = _mailbox_hook_text(ctx.obj["stage"])
     finally:

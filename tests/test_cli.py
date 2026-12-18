@@ -467,6 +467,27 @@ def test_hook_gives_up_after_its_time_limit(monkeypatch: pytest.MonkeyPatch) -> 
     assert result.output == ""
 
 
+def test_hook_is_silent_when_its_time_limit_cannot_be_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runner = CliRunner()
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
+
+    def cannot_start(_timer: threading.Timer) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Timer, "start", cannot_start)
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
+
+    assert result.exit_code == 0, result.output
+    assert result.output == ""
+    told = mailbox_cache.mailbox_dir("dev") / "told"
+    assert not told.exists() or not any(told.iterdir())
+
+
 def test_hook_is_silent_on_an_oversized_number_in_its_input() -> None:
     runner = CliRunner()
     _write_fresh_cache("dev", (1, REPOSITORY))
