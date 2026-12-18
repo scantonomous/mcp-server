@@ -329,7 +329,9 @@ class AuthManager:
 
         :param refresh_token: The stored refresh token.
         :returns: New TokenSet with refreshed access and ID tokens.
-        :raises AuthError: If the refresh fails (token expired).
+        :raises AuthError: If the token endpoint answers anything but 200. On a 400 (how
+            Cognito refuses a refresh token) the stored credential is deleted, but only
+            while it still holds *refresh_token*; any other status keeps it.
         """
         resp = self._http.post(
             f"https://{self.cognito_domain}/oauth2/token",
@@ -340,13 +342,11 @@ class AuthManager:
             },
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
-        if resp.status_code != 200:
-            # Clear invalid config
-            try:
-                keyring.delete_password(KEYRING_SERVICE, KEYRING_CONFIG_KEY)
-            except keyring.errors.PasswordDeleteError:  # type: ignore[attr-defined]
-                pass
+        if resp.status_code == 400:
+            self._forget_refused_credential(refresh_token)
             raise AuthError("Refresh token expired. Please re-authenticate.")
+        if resp.status_code != 200:
+            raise AuthError(f"Token refresh failed with status {resp.status_code}.")
 
         data = resp.json()
         return TokenSet(
@@ -355,6 +355,22 @@ class AuthManager:
             refresh_token=refresh_token,  # Cognito doesn't return a new refresh token
             expires_at=time.time() + data.get("expires_in", 3600),
         )
+
+    def _forget_refused_credential(self, refresh_token: str) -> None:
+        """Delete the stored credential if it still holds the refused *refresh_token*.
+
+        A server started before a newer login holds the older token; its refusal must not
+        delete the newer login's credential.
+
+        :param refresh_token: The refresh token the token endpoint refused.
+        """
+        stored = self._load_keychain_config()
+        if stored is None or stored.get("refresh_token") != refresh_token:
+            return
+        try:
+            keyring.delete_password(KEYRING_SERVICE, KEYRING_CONFIG_KEY)
+        except keyring.errors.PasswordDeleteError:  # type: ignore[attr-defined]
+            pass
 
 
 class AuthError(Exception):

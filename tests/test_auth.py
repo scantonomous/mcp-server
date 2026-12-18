@@ -325,22 +325,67 @@ def test_refresh_tokens_posts_to_cognito_and_preserves_refresh_token(
     )
 
 
-def test_refresh_tokens_clears_keychain_and_raises_on_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    manager = _make_manager()
+def _stored_credential(monkeypatch: pytest.MonkeyPatch, refresh_token: str | None) -> MagicMock:
+    """Make the keyring hold *refresh_token* for stage dev (or nothing); return the delete."""
+    monkeypatch.setattr(auth.keyring, "get_keyring", lambda: SecureKeyringBackend())
+    stored = (
+        None
+        if refresh_token is None
+        else json.dumps({"refresh_token": refresh_token, "stage": "dev"})
+    )
+    monkeypatch.setattr(auth.keyring, "get_password", MagicMock(return_value=stored))
     delete_password = MagicMock()
     monkeypatch.setattr(auth.keyring, "delete_password", delete_password)
+    return delete_password
+
+
+@pytest.mark.parametrize("status", [429, 503, 401, 500])
+def test_transient_refresh_failure_keeps_the_credential(
+    monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    manager = _make_manager()
+    delete_password = _stored_credential(monkeypatch, "refresh-token")
     monkeypatch.setattr(
         manager._http,
         "post",
-        MagicMock(return_value=FakeResponse(401, text="expired")),
+        MagicMock(return_value=FakeResponse(status, text="body-detail")),
+    )
+
+    with pytest.raises(auth.AuthError) as exc_info:
+        manager._refresh_tokens("refresh-token")
+
+    message = str(exc_info.value)
+    assert "failed" in message
+    assert str(status) in message
+    assert "expired" not in message
+    assert "body-detail" not in message
+    assert "refresh-token" not in message
+    delete_password.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("stored", "deleted"),
+    [("refresh-token", True), ("newer-refresh-token", False), (None, False)],
+    ids=["own-credential", "other-credential", "no-credential"],
+)
+def test_refused_refresh_deletes_only_its_own_credential(
+    monkeypatch: pytest.MonkeyPatch, stored: str | None, deleted: bool
+) -> None:
+    manager = _make_manager()
+    delete_password = _stored_credential(monkeypatch, stored)
+    monkeypatch.setattr(
+        manager._http,
+        "post",
+        MagicMock(return_value=FakeResponse(400, {"error": "invalid_grant"})),
     )
 
     with pytest.raises(auth.AuthError, match="Refresh token expired"):
         manager._refresh_tokens("refresh-token")
 
-    delete_password.assert_called_once_with(auth.KEYRING_SERVICE, auth.KEYRING_CONFIG_KEY)
+    if deleted:
+        delete_password.assert_called_once_with(auth.KEYRING_SERVICE, auth.KEYRING_CONFIG_KEY)
+    else:
+        delete_password.assert_not_called()
 
 
 def test_login_uses_first_available_port_and_persists_refresh_token(

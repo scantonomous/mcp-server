@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import secrets
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
 
 from mcp.server import Server
 from mcp.types import TextContent, Tool
 
+from . import mailbox_cache, mailbox_refresh
 from .auth import AuthError, AuthManager
 from .client import ApiError, ScantonomousClient
 from .tools import ai_scans, findings, scans, triage, web_scans
@@ -59,6 +64,21 @@ def _format_tool_result(result: dict) -> str:
     )
 
 
+async def _stop(task: asyncio.Task[None]) -> None:
+    """Cancel *task* and wait for it; only the task's own cancellation passes silently.
+
+    :param task: The background task to stop.
+    :raises asyncio.CancelledError: If the caller itself is being cancelled.
+    """
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if current is not None and current.cancelling():
+            raise
+
+
 def create_server(client_id: str, stage: str = "dev") -> Server:
     """Create and configure the MCP server with all tools.
 
@@ -68,8 +88,22 @@ def create_server(client_id: str, stage: str = "dev") -> Server:
     """
     auth = AuthManager(client_id=client_id, stage=stage)
     api = ScantonomousClient(auth)
+
+    @asynccontextmanager
+    async def lifespan(_server: Server) -> AsyncIterator[dict[str, Any]]:
+        """Keep the mailbox cache fresh while the server runs (no loop for an unknown stage)."""
+        if stage not in mailbox_cache.STAGES:
+            yield {}
+            return
+        task = asyncio.create_task(mailbox_refresh.refresh_loop(api, stage))
+        try:
+            yield {}
+        finally:
+            await _stop(task)
+
     server = Server(
         "scantonomous",
+        lifespan=lifespan,
         instructions=(
             "Scantonomous is a security scanning platform. Use these tools to scan "
             "repositories for security vulnerabilities, review findings, get AI-generated "

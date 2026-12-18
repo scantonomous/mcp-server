@@ -542,3 +542,51 @@ def test_dispatch_tool_returns_unknown_tool_error() -> None:
     result = asyncio.run(server._dispatch_tool(api, "unknown_tool", {}))
 
     assert result == {"error": "Unknown tool: unknown_tool"}
+
+
+def test_lifespan_starts_the_mailbox_refresh_and_cancels_it(monkeypatch) -> None:
+    api_instance = MagicMock()
+    monkeypatch.setattr(server, "AuthManager", MagicMock())
+    monkeypatch.setattr(server, "ScantonomousClient", MagicMock(return_value=api_instance))
+    events: list[tuple[str, object, str]] = []
+
+    async def fake_refresh_loop(api: object, stage: str) -> None:
+        events.append(("started", api, stage))
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            events.append(("cancelled", api, stage))
+            raise
+
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", fake_refresh_loop)
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+
+    async def run() -> object:
+        async with server_instance.lifespan(server_instance) as context:
+            await asyncio.sleep(0)
+            assert events == [("started", api_instance, "beta")]
+        assert events == [
+            ("started", api_instance, "beta"),
+            ("cancelled", api_instance, "beta"),
+        ]
+        return context
+
+    assert asyncio.run(run()) == {}
+
+
+def test_lifespan_starts_no_refresh_for_an_unknown_stage(monkeypatch) -> None:
+    started: list[str] = []
+
+    async def fake_refresh_loop(api: object, stage: str) -> None:
+        started.append(stage)
+
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", fake_refresh_loop)
+    server_instance = server.create_server(client_id="client-123", stage="staging")
+
+    async def run() -> object:
+        async with server_instance.lifespan(server_instance) as context:
+            await asyncio.sleep(0)
+        return context
+
+    assert asyncio.run(run()) == {}
+    assert started == []
