@@ -515,6 +515,32 @@ def test_hook_exits_0_when_its_output_is_closed(mailbox_home: Path, tmp_path: Pa
     assert result.stderr == ""
 
 
+@pytest.mark.skipif(os.name == "nt", reason="file descriptor 0 is closed with os.close")
+def test_hook_exits_0_when_its_input_is_closed(mailbox_home: Path, tmp_path: Path) -> None:
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["SCANTONOMOUS_MAILBOX_HOME"] = str(mailbox_home)
+    script = "from scantonomous_mcp.cli import main\nmain(['--stage', 'dev', 'mailbox-hook'])\n"
+
+    def close_stdin() -> None:
+        os.close(0)
+
+    result = subprocess.run(  # noqa: PLW1509 — closes fd 0 in the child only
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=tmp_path,
+        timeout=60,
+        check=False,
+        preexec_fn=close_stdin,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == ""
+    assert result.stderr == ""
+
+
 def test_login_and_logout_clear_the_cache(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     events: list[str] = []

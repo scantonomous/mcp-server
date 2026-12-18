@@ -10,6 +10,7 @@ import subprocess  # nosec B404 — used for pgrep and git with hardcoded args o
 import sys
 import threading
 import time
+from typing import TextIO
 
 import click
 
@@ -313,11 +314,15 @@ def _read_hook_input() -> dict[str, object] | None:
     """Read the hook input from standard input.
 
     :returns: The JSON object, or ``None`` if the input is not one, including input that
-        cannot be parsed at all, such as a number with too many digits.
+        cannot be parsed at all, such as a number with too many digits, and when there is
+        no standard input stream (the process started with file descriptor 0 closed).
     :rtype: dict[str, object] | None
     """
+    stream: TextIO | None = click.get_text_stream("stdin")
+    if stream is None:
+        return None
     try:
-        payload = json.loads(click.get_text_stream("stdin").read())
+        payload = json.loads(stream.read())
     except (OSError, ValueError, RecursionError):
         return None
     return payload if isinstance(payload, dict) else None
