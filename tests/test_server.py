@@ -110,6 +110,8 @@ def test_create_server_registers_expected_tools_and_populates_cache() -> None:
         "triage_finding",
         "set_finding_label",
         "get_findings_summary",
+        "list_mailbox",
+        "ack_mailbox_item",
     ]
     assert [tool.name for tool in tools] == expected_names
     assert sorted(server_instance._tool_cache) == sorted(expected_names)
@@ -234,7 +236,7 @@ def test_call_tool_formats_success_as_json(monkeypatch) -> None:
     # Success payloads are wrapped in the per-response untrusted-data fence (SCA-47);
     # the JSON is recoverable from inside the matched-nonce fence.
     assert _unwrap_fenced(result.root.content[0].text) == {"status": "ok"}
-    assert dispatch.await_args.args[1:] == ("get_scan", {"scan_id": "scan-1"})
+    assert dispatch.await_args.args[1:] == ("get_scan", {"scan_id": "scan-1"}, "dev")
 
 
 def test_format_tool_result_wraps_payload_in_untrusted_data_fence() -> None:
@@ -508,6 +510,18 @@ def test_call_tool_includes_payload_details_on_create_ai_scan_denial(monkeypatch
             {},
             {"scan_id": None},
         ),
+        (
+            "list_mailbox",
+            ("mailbox", "list_mailbox"),
+            {},
+            {"stage": "dev", "limit": 20},
+        ),
+        (
+            "ack_mailbox_item",
+            ("mailbox", "ack_mailbox_item"),
+            {"finding_ids": ["fnd_000000000000000000000001"]},
+            {"stage": "dev", "finding_ids": ["fnd_000000000000000000000001"]},
+        ),
     ],
 )
 def test_dispatch_tool_routes_to_correct_handler(
@@ -527,7 +541,7 @@ def test_dispatch_tool_routes_to_correct_handler(
     )
     monkeypatch.setattr(module, function_name, mock)
 
-    result = asyncio.run(server._dispatch_tool(api, tool_name, args))
+    result = asyncio.run(server._dispatch_tool(api, tool_name, args, "dev"))
 
     assert result == {"ok": True}
     if is_async:
@@ -539,7 +553,7 @@ def test_dispatch_tool_routes_to_correct_handler(
 def test_dispatch_tool_returns_unknown_tool_error() -> None:
     api = MagicMock()
 
-    result = asyncio.run(server._dispatch_tool(api, "unknown_tool", {}))
+    result = asyncio.run(server._dispatch_tool(api, "unknown_tool", {}, "dev"))
 
     assert result == {"error": "Unknown tool: unknown_tool"}
 
