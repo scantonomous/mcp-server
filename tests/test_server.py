@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 from unittest.mock import AsyncMock, MagicMock
 
@@ -110,6 +111,8 @@ def test_create_server_registers_expected_tools_and_populates_cache() -> None:
         "triage_finding",
         "set_finding_label",
         "get_findings_summary",
+        "list_mailbox",
+        "ack_mailbox_item",
     ]
     assert [tool.name for tool in tools] == expected_names
     assert sorted(server_instance._tool_cache) == sorted(expected_names)
@@ -234,7 +237,19 @@ def test_call_tool_formats_success_as_json(monkeypatch) -> None:
     # Success payloads are wrapped in the per-response untrusted-data fence (SCA-47);
     # the JSON is recoverable from inside the matched-nonce fence.
     assert _unwrap_fenced(result.root.content[0].text) == {"status": "ok"}
-    assert dispatch.await_args.args[1:] == ("get_scan", {"scan_id": "scan-1"})
+    assert dispatch.await_args.args[1:] == ("get_scan", {"scan_id": "scan-1"}, "dev")
+
+
+def test_call_tool_passes_the_server_stage_to_dispatch(monkeypatch) -> None:
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+    asyncio.run(_list_tools(server_instance))
+    dispatch = AsyncMock(return_value={"items": [], "more": 0})
+    monkeypatch.setattr(server, "_dispatch_tool", dispatch)
+
+    result = asyncio.run(_call_tool(server_instance, "list_mailbox", {}))
+
+    assert result.root.isError is False
+    assert dispatch.await_args.args[1:] == ("list_mailbox", {}, "beta")
 
 
 def test_format_tool_result_wraps_payload_in_untrusted_data_fence() -> None:
@@ -508,6 +523,18 @@ def test_call_tool_includes_payload_details_on_create_ai_scan_denial(monkeypatch
             {},
             {"scan_id": None},
         ),
+        (
+            "list_mailbox",
+            ("mailbox", "list_mailbox"),
+            {},
+            {"stage": "dev", "limit": 20},
+        ),
+        (
+            "ack_mailbox_item",
+            ("mailbox", "ack_mailbox_item"),
+            {"finding_ids": ["fnd_000000000000000000000001"]},
+            {"stage": "dev", "finding_ids": ["fnd_000000000000000000000001"]},
+        ),
     ],
 )
 def test_dispatch_tool_routes_to_correct_handler(
@@ -527,7 +554,7 @@ def test_dispatch_tool_routes_to_correct_handler(
     )
     monkeypatch.setattr(module, function_name, mock)
 
-    result = asyncio.run(server._dispatch_tool(api, tool_name, args))
+    result = asyncio.run(server._dispatch_tool(api, tool_name, args, "dev"))
 
     assert result == {"ok": True}
     if is_async:
@@ -539,6 +566,129 @@ def test_dispatch_tool_routes_to_correct_handler(
 def test_dispatch_tool_returns_unknown_tool_error() -> None:
     api = MagicMock()
 
-    result = asyncio.run(server._dispatch_tool(api, "unknown_tool", {}))
+    result = asyncio.run(server._dispatch_tool(api, "unknown_tool", {}, "dev"))
 
     assert result == {"error": "Unknown tool: unknown_tool"}
+
+
+def test_lifespan_starts_the_mailbox_refresh_and_cancels_it(monkeypatch) -> None:
+    api_instance = MagicMock()
+    monkeypatch.setattr(server, "AuthManager", MagicMock())
+    monkeypatch.setattr(server, "ScantonomousClient", MagicMock(return_value=api_instance))
+    events: list[tuple[str, object, str]] = []
+
+    async def fake_refresh_loop(api: object, stage: str) -> None:
+        events.append(("started", api, stage))
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            events.append(("cancelled", api, stage))
+            raise
+
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", fake_refresh_loop)
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+
+    async def run() -> object:
+        async with server_instance.lifespan(server_instance) as context:
+            await asyncio.sleep(0)
+            assert events == [("started", api_instance, "beta")]
+        assert events == [
+            ("started", api_instance, "beta"),
+            ("cancelled", api_instance, "beta"),
+        ]
+        return context
+
+    assert asyncio.run(run()) == {}
+
+
+def test_lifespan_logs_nothing_when_the_refresh_is_cancelled(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(server, "AuthManager", MagicMock())
+    monkeypatch.setattr(server, "ScantonomousClient", MagicMock())
+
+    async def fake_refresh_loop(api: object, stage: str) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", fake_refresh_loop)
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+
+    async def run() -> None:
+        async with server_instance.lifespan(server_instance):
+            await asyncio.sleep(0)
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(run())
+
+    assert [record for record in caplog.records if record.levelno >= logging.WARNING] == []
+
+
+def test_lifespan_starts_no_refresh_for_an_unknown_stage(monkeypatch) -> None:
+    started: list[str] = []
+
+    async def fake_refresh_loop(api: object, stage: str) -> None:
+        started.append(stage)
+
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", fake_refresh_loop)
+    server_instance = server.create_server(client_id="client-123", stage="staging")
+
+    async def run() -> object:
+        async with server_instance.lifespan(server_instance) as context:
+            await asyncio.sleep(0)
+        return context
+
+    assert asyncio.run(run()) == {}
+    assert started == []
+
+
+async def _refresh_loop_that_fails(api: object, stage: str) -> None:
+    raise KeyError("secret-text")
+
+
+def test_lifespan_logs_a_refresh_that_ended_by_an_error(monkeypatch, caplog) -> None:
+    monkeypatch.setattr(server, "AuthManager", MagicMock())
+    monkeypatch.setattr(server, "ScantonomousClient", MagicMock())
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", _refresh_loop_that_fails)
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+
+    async def run() -> None:
+        async with server_instance.lifespan(server_instance):
+            for _ in range(3):
+                await asyncio.sleep(0)
+            warnings = [
+                record
+                for record in caplog.records
+                if record.name == server.logger.name and record.levelno == logging.WARNING
+            ]
+            assert len(warnings) == 1
+            assert "KeyError" in warnings[0].getMessage()
+            assert "secret-text" not in warnings[0].getMessage()
+            assert warnings[0].exc_info is None
+
+    with caplog.at_level(logging.WARNING, logger=server.logger.name):
+        asyncio.run(run())
+
+
+def test_lifespan_ends_cleanly_after_the_refresh_died(monkeypatch) -> None:
+    monkeypatch.setattr(server, "AuthManager", MagicMock())
+    monkeypatch.setattr(server, "ScantonomousClient", MagicMock())
+    monkeypatch.setattr(server.mailbox_refresh, "refresh_loop", _refresh_loop_that_fails)
+    server_instance = server.create_server(client_id="client-123", stage="beta")
+
+    async def run() -> object:
+        async with server_instance.lifespan(server_instance) as context:
+            for _ in range(3):
+                await asyncio.sleep(0)
+        return context
+
+    assert asyncio.run(run()) == {}
+
+
+def test_stop_returns_for_a_task_that_already_ended() -> None:
+    async def run() -> object:
+        task = asyncio.create_task(_refresh_loop_that_fails(None, "dev"))
+        for _ in range(3):
+            await asyncio.sleep(0)
+        assert task.done()
+        assert isinstance(task.exception(), KeyError)
+        return await server._stop(task)
+
+    assert asyncio.run(run()) is None

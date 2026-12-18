@@ -6,12 +6,41 @@ import json
 import logging
 import os
 import signal
-import subprocess  # nosec B404 — used for pgrep with hardcoded args only
+import subprocess  # nosec B404 — used for pgrep and git with hardcoded args only
 import sys
+import threading
+import time
+from typing import TextIO
 
 import click
 
-from .auth import AuthError, AuthManager, get_default_client_id
+from . import mailbox_cache
+
+#: The prompt hook gives up, silently, after this many seconds in all.
+HOOK_TIME_LIMIT_SECONDS = 3.0
+#: The prompt hook waits at most this long for ``git remote get-url origin``.
+GIT_TIME_LIMIT_SECONDS = 2
+
+
+def _program_on_path(name: str) -> str | None:
+    """Find a program in the directories of ``PATH``, in order.
+
+    The current directory and relative ``PATH`` entries are never searched: on Windows a
+    program named without a path is looked for in the current directory first, and the
+    prompt hook's current directory is a repository that anyone may have put a program in.
+
+    :param name: The program's name, without ``.exe``; ``.exe`` is added on Windows.
+    :returns: The absolute path of the first executable file found, or ``None``.
+    :rtype: str | None
+    """
+    filename = name + ".exe" if os.name == "nt" else name
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        candidate = os.path.join(entry, filename)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
 
 
 def _kill_stale_servers() -> int:
@@ -19,11 +48,14 @@ def _kill_stale_servers() -> int:
 
     :returns: Number of processes killed.
     """
+    pgrep = _program_on_path("pgrep")
+    if pgrep is None:
+        return 0
     my_pid = os.getpid()
     killed = 0
     try:
-        result = subprocess.run(  # nosec B603 B607 — hardcoded command, no user input
-            ["pgrep", "-f", "scantonomous-mcp.*serve"],
+        result = subprocess.run(  # nosec B603 — pgrep by absolute path, fixed arguments
+            [pgrep, "-f", "scantonomous-mcp.*serve"],
             capture_output=True,
             text=True,
             check=False,
@@ -37,8 +69,8 @@ def _kill_stale_servers() -> int:
                 killed += 1
             except (ProcessLookupError, PermissionError):
                 pass
-    except FileNotFoundError:
-        pass  # pgrep not available (Windows)
+    except OSError:
+        pass  # pgrep cannot be run
     return killed
 
 
@@ -63,18 +95,43 @@ def main(ctx: click.Context, stage: str, client_id: str | None, verbose: bool) -
     ctx.obj["client_id"] = client_id
 
 
+def _stop_servers() -> None:
+    """Stop running servers and say how many were stopped."""
+    killed = _kill_stale_servers()
+    if killed:
+        click.echo(f"Stopped {killed} running MCP server process(es).", err=True)
+
+
+def _forget_mailboxes() -> None:
+    """Stop running servers, then delete the mailbox cache of every stage.
+
+    The keyring holds one credential for all stages, so a login or a logout on any stage
+    changes the account behind every stage's cache. Servers are stopped first because a
+    running one keeps the old account's tokens in memory and would write its cache back.
+    Where running servers cannot be found (no ``pgrep``, as on Windows), one left running
+    keeps writing the earlier account's items until it is restarted.
+    """
+    _stop_servers()
+    for stage in sorted(mailbox_cache.STAGES):
+        try:
+            mailbox_cache.clear(stage)
+        except OSError as e:
+            click.echo(f"Could not clear the {stage} mailbox cache: {e}", err=True)
+
+
 @main.command()
 @click.pass_context
 def login(ctx: click.Context) -> None:
     """Authenticate via browser-based OAuth flow."""
-    killed = _kill_stale_servers()
-    if killed:
-        click.echo(f"Stopped {killed} running MCP server process(es).", err=True)
+    from .auth import AuthManager
+
+    _stop_servers()
     client_id = _require_client_id(ctx)
     stage = ctx.obj["stage"]
 
     manager = AuthManager(client_id=client_id, stage=stage)
     manager.login()
+    _forget_mailboxes()
     click.echo("Authenticated successfully.", err=True)
 
 
@@ -82,11 +139,14 @@ def login(ctx: click.Context) -> None:
 @click.pass_context
 def logout(ctx: click.Context) -> None:
     """Clear stored authentication tokens."""
+    from .auth import AuthManager
+
     client_id = _require_client_id(ctx)
     stage = ctx.obj["stage"]
 
     manager = AuthManager(client_id=client_id, stage=stage)
     manager.logout()
+    _forget_mailboxes()
     click.echo("Logged out.", err=True)
 
 
@@ -94,6 +154,8 @@ def logout(ctx: click.Context) -> None:
 @click.pass_context
 def status(ctx: click.Context) -> None:
     """Check authentication status."""
+    from .auth import AuthError, AuthManager
+
     client_id = _require_client_id(ctx)
     stage = ctx.obj["stage"]
 
@@ -185,6 +247,8 @@ def init(ctx: click.Context, is_local: bool) -> None:
 
 def _require_client_id(ctx: click.Context) -> str:
     """Get client_id from explicit flag, env var, or built-in stage default."""
+    from .auth import get_default_client_id
+
     client_id = ctx.obj.get("client_id")
     if not client_id:
         client_id = get_default_client_id(ctx.obj["stage"])
@@ -196,3 +260,127 @@ def _require_client_id(ctx: click.Context) -> str:
         )
         sys.exit(1)
     return client_id
+
+
+@main.command("mailbox-hook")
+@click.pass_context
+def mailbox_hook(ctx: click.Context) -> None:
+    """Tell the agent about new security mailbox items (a prompt hook).
+
+    Reads the client's hook input (one JSON object) from standard input and prints a
+    short notice about the cached mailbox items of the session's repository that this
+    session has not been told, or nothing. It reads no credential and uses no network. On
+    the troubles it expects (bad or closed input, no git, no remote, no cache, a full disk,
+    a closed output, a time limit that cannot be started) it prints nothing and exits 0,
+    and it gives up after ``HOOK_TIME_LIMIT_SECONDS``.
+    """
+    gate = threading.Lock()
+    deadline = threading.Timer(HOOK_TIME_LIMIT_SECONDS, _end_hook_silently, args=(gate,))
+    deadline.daemon = True
+    try:
+        deadline.start()
+    except RuntimeError:
+        return  # no thread for the time limit: do not go on without it
+    try:
+        text = _mailbox_hook_text(ctx.obj["stage"])
+    finally:
+        deadline.cancel()
+    if text and gate.acquire(blocking=False):
+        try:
+            click.echo(text)
+        except OSError:
+            # Standard output is gone (a closed pipe). End with 0 at once, skipping the
+            # interpreter's final flush, which would report the same failure on stderr.
+            os._exit(0)
+
+
+def _end_hook_silently(gate: threading.Lock) -> None:
+    """End the hook process with exit code 0, unless it has started printing.
+
+    Whichever of the hook and this deadline takes *gate* first wins: the hook prints,
+    or the process ends without printing anything. Used instead of ``signal.SIGALRM``,
+    which Windows lacks.
+
+    :param gate: The lock the hook takes before printing.
+    """
+    if gate.acquire(blocking=False):
+        os._exit(0)
+
+
+def _mailbox_hook_text(stage: str) -> str:
+    """Return the notice for the session described on standard input, or ``""``.
+
+    :param stage: The ``--stage`` the hook runs for.
+    :returns: The text to print; empty on bad input, no git, no remote, no cache, a
+        stage outside :data:`mailbox_cache.STAGES` or a file that cannot be written.
+    :rtype: str
+    """
+    payload = _read_hook_input()
+    if payload is None:
+        return ""
+    session = payload.get("session_id")
+    if not isinstance(session, str):
+        session = "unknown"
+    cwd = payload.get("cwd")
+    try:
+        if not isinstance(cwd, str) or not cwd:
+            cwd = os.getcwd()
+        remote = _origin_remote(cwd)
+        now = time.time()
+        mailbox_cache.mark_hook_run(stage, now=now)
+        repository = mailbox_cache.repository_from_remote(remote) if remote else None
+        if repository is None:
+            return ""
+        cache = mailbox_cache.read_cache(stage)
+        if cache is None:
+            return ""
+        return mailbox_cache.hook_text(
+            mailbox_cache.untold_items(cache, stage, repository, session, now=now)
+        )
+    except (OSError, ValueError):
+        return ""
+
+
+def _read_hook_input() -> dict[str, object] | None:
+    """Read the hook input from standard input.
+
+    :returns: The JSON object, or ``None`` if the input is not one, including input that
+        cannot be parsed at all, such as a number with too many digits, and when there is
+        no standard input stream (the process started with file descriptor 0 closed).
+    :rtype: dict[str, object] | None
+    """
+    stream: TextIO | None = click.get_text_stream("stdin")
+    if stream is None:
+        return None
+    try:
+        payload = json.loads(stream.read())
+    except (OSError, ValueError, RecursionError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def _origin_remote(cwd: str) -> str | None:
+    """Ask git for the ``origin`` remote URL of the repository at *cwd*.
+
+    :param cwd: The session's working directory.
+    :returns: The URL, or ``None`` if git is missing, fails, or takes too long.
+    :rtype: str | None
+    """
+    git = _program_on_path("git")
+    if git is None:
+        return None
+    try:
+        result = subprocess.run(  # nosec B603 — git by absolute path, cwd passed as an argument
+            [git, "-C", cwd, "remote", "get-url", "origin"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            text=True,
+            encoding="utf-8",
+            timeout=GIT_TIME_LIMIT_SECONDS,
+            check=False,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
