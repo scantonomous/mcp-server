@@ -62,6 +62,17 @@ def test_unknown_stage_is_refused() -> None:
         mailbox_cache.read_cache("../dev")
 
 
+def test_no_home_directory_is_an_os_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.delenv("SCANTONOMOUS_MAILBOX_HOME")
+
+    with pytest.raises(OSError, match="home directory"):
+        mailbox_cache.mailbox_dir("dev")
+
+
 def test_remote_forms() -> None:
     for url in (
         "git@github.com:Acme/Web.git",
@@ -140,6 +151,7 @@ def test_missing_or_malformed_cache_reads_as_none() -> None:
         '{"etag": 7, "fetched_at": 1, "items": []}',
         '{"etag": null, "fetched_at": 1, "items": {}}',
         "[" * 100_000,
+        '{"etag": null, "fetched_at": 1' + "0" * 400 + ', "items": []}',
     ):
         cache_file.write_text(content, encoding="utf-8")
         assert mailbox_cache.read_cache("beta") is None, content[:60]
@@ -211,7 +223,7 @@ def test_created_at_forms_are_read() -> None:
     assert [item.created_at for item in cache.items] == forms
 
 
-def test_told_once_per_session(mailbox_home: Path) -> None:
+def test_told_once_per_session() -> None:
     item = _item(1)
     other_repository = _item(2, repository="github.com/acme/api")
     too_old = _item(3, created_at=NOW - 31 * DAY)
@@ -304,6 +316,7 @@ def test_hook_run_record() -> None:
     mailbox_cache.mark_hook_run("dev", now=NOW)
 
     assert mailbox_cache.hook_ran_within("dev", 900, now=NOW + 900) is True
+    assert mailbox_cache.hook_ran_within("dev", 900, now=NOW - 1) is False
     assert mailbox_cache.hook_ran_within("dev", 900, now=NOW + 901) is False
     assert mailbox_cache.hook_ran_within("beta", 900, now=NOW) is False
     directory = mailbox_cache.mailbox_dir("dev")
@@ -314,6 +327,8 @@ def test_hook_run_record() -> None:
     records[0].write_text("{not json", encoding="utf-8")
     assert mailbox_cache.hook_ran_within("dev", 900, now=NOW) is False
     records[0].write_text('{"ran_at": "soon"}', encoding="utf-8")
+    assert mailbox_cache.hook_ran_within("dev", 900, now=NOW) is False
+    records[0].write_text('{"ran_at": 1' + "0" * 400 + "}", encoding="utf-8")
     assert mailbox_cache.hook_ran_within("dev", 900, now=NOW) is False
 
 

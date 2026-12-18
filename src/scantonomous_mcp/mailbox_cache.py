@@ -87,11 +87,18 @@ def mailbox_dir(stage: str) -> Path:
         ``$SCANTONOMOUS_MAILBOX_HOME`` when that is set.
     :rtype: Path
     :raises ValueError: If *stage* is not in :data:`STAGES`.
+    :raises OSError: If the home directory cannot be determined.
     """
     if stage not in STAGES:
         raise ValueError(f"unknown stage {stage!r}; expected one of {sorted(STAGES)}")
     named_home = os.environ.get(MAILBOX_HOME_ENV)
-    home = Path(named_home) if named_home else Path.home()
+    if named_home:
+        home = Path(named_home)
+    else:
+        try:
+            home = Path.home()
+        except RuntimeError as e:
+            raise OSError("cannot determine the home directory for the mailbox") from e
     return home / ".scantonomous" / "mailbox" / stage
 
 
@@ -366,7 +373,10 @@ def _finite_number(value: object) -> float | None:
     """Return *value* as a float if it is a finite JSON number (not a boolean)."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
     return number if math.isfinite(number) else None
 
 

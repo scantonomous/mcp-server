@@ -406,6 +406,29 @@ def test_hook_is_silent_on_trouble(monkeypatch: pytest.MonkeyPatch) -> None:
     (directory / "told").write_text("not a directory", encoding="utf-8")
     invoke(_hook_input(), "--stage", "dev")  # a marker cannot be made
 
+    (directory / "cache.json").write_text(
+        '{"etag": null, "fetched_at": 1' + "0" * 400 + ', "items": []}', encoding="utf-8"
+    )
+    invoke(_hook_input(), "--stage", "dev")  # a number too large for a float
+
+
+def test_hook_is_silent_without_a_home_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = CliRunner()
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
+
+    def no_home() -> Path:
+        raise RuntimeError("Could not determine home directory.")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    monkeypatch.delenv("SCANTONOMOUS_MAILBOX_HOME")
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
+
+    assert result.exit_code == 0
+    assert result.output == ""
+    assert calls, "the hook should have reached git before the mailbox directory"
+
 
 def test_hook_gives_up_after_its_time_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
