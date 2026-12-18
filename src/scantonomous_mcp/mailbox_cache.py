@@ -110,7 +110,9 @@ def read_cache(stage: str) -> Cache | None:
 
     An item is dropped when its ``id`` does not match ``fnd_`` and 24 hex digits, its
     ``severity`` is not ``critical`` or ``high``, its ``repository`` is not text, or its
-    ``created_at`` is not text that reads as an ISO 8601 time.
+    ``created_at`` is not text that reads as an ISO 8601 time. A stored ``etag`` that is
+    not printable ASCII cannot be sent as a header value, so it is read as ``None`` (the
+    items and ``fetched_at`` are kept) and the next refresh asks without a validator.
 
     :param stage: One of :data:`STAGES`.
     :returns: The cache, or ``None`` if the file is missing, unreadable or malformed.
@@ -127,6 +129,8 @@ def read_cache(stage: str) -> Cache | None:
         return None
     if not isinstance(items, list):
         return None
+    if etag is not None and not (etag.isascii() and etag.isprintable()):
+        etag = None
     kept = tuple(item for item in map(_safe_item, items) if item is not None)
     return Cache(etag=etag, fetched_at=fetched_at, items=kept)
 
@@ -254,8 +258,9 @@ def untold_items(
 ) -> list[CachedItem]:
     """Return the items of *repository* this session has not been told, and record them.
 
-    Nothing is returned, and nothing recorded, when the cache was fetched more than
-    :data:`MAX_CACHE_AGE_SECONDS` before *now*. An item older than
+    Nothing is returned, and nothing recorded, unless the cache was fetched at most
+    :data:`MAX_CACHE_AGE_SECONDS` before *now* and not after it (a cache dated in the
+    future, from a clock set back or a wrong file, is not shown). An item older than
     :data:`MAX_ITEM_AGE_DAYS` is left out. Telling is recorded by creating the empty file
     ``told/{session}-{id}-{digits of created_at}`` exclusively; an item whose marker
     exists, or whose marker cannot be created, is left out.
@@ -269,7 +274,7 @@ def untold_items(
     :rtype: list[CachedItem]
     :raises ValueError: If *stage* is not in :data:`STAGES`.
     """
-    if now - cache.fetched_at > MAX_CACHE_AGE_SECONDS:
+    if not 0 <= now - cache.fetched_at <= MAX_CACHE_AGE_SECONDS:
         return []
     oldest = now - MAX_ITEM_AGE_DAYS * _SECONDS_PER_DAY
     candidates = [

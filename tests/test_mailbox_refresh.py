@@ -138,6 +138,16 @@ def test_cache_at_the_edges_is_not_fresh(fetched_at: float) -> None:
     assert api.calls == [("/mailbox", ETAG)]
 
 
+def test_refresh_sends_no_validator_for_an_unsendable_etag() -> None:
+    mailbox_cache.mark_hook_run(STAGE, now=NOW)
+    _write_cache(fetched_at=NOW - 1000, items=(_item(1),), etag='W/"\u00e9"')
+    api = FakeApi((200, ETAG, {"version": 8, "items": []}))
+
+    assert mailbox_refresh.refresh_once(_api(api), STAGE, now=NOW) == "updated"
+
+    assert api.calls == [("/mailbox", None)]
+
+
 def test_304_keeps_items_and_moves_the_clock() -> None:
     items = (_item(1, severity="critical"), _item(2))
     mailbox_cache.mark_hook_run(STAGE, now=NOW)

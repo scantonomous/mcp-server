@@ -160,6 +160,20 @@ def test_missing_or_malformed_cache_reads_as_none() -> None:
     assert mailbox_cache.read_cache("beta") is None
 
 
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [('W/"\u00e9"', None), ("a\nb", None), ('W/"abc 1"', 'W/"abc 1"')],
+    ids=["not-ascii", "control-character", "printable-ascii"],
+)
+def test_read_cache_drops_an_etag_that_cannot_be_sent(stored: str, expected: str | None) -> None:
+    items = (_item(1, severity="critical"), _item(2))
+    mailbox_cache.write_cache("dev", Cache(etag=stored, fetched_at=NOW, items=items))
+
+    cache = mailbox_cache.read_cache("dev")
+
+    assert cache == Cache(etag=expected, fetched_at=NOW, items=items)
+
+
 def test_unsafe_items_are_dropped() -> None:
     good = {
         "id": _finding_id(1),
@@ -251,6 +265,18 @@ def test_told_once_per_session() -> None:
     assert not any(marker.name.startswith("session-c") for marker in told.iterdir())
 
     assert mailbox_cache.untold_items(cache, "beta", REPOSITORY, "session-a", now=NOW) == [item]
+
+
+def test_untold_items_ignores_a_cache_dated_in_the_future() -> None:
+    item = _item(1)
+    future = Cache(etag=None, fetched_at=NOW + 1, items=(item,))
+
+    assert mailbox_cache.untold_items(future, "dev", REPOSITORY, "session-a", now=NOW) == []
+    told = mailbox_cache.mailbox_dir("dev") / "told"
+    assert not told.exists() or list(told.iterdir()) == []
+
+    current = Cache(etag=None, fetched_at=NOW, items=(item,))
+    assert mailbox_cache.untold_items(current, "dev", REPOSITORY, "session-a", now=NOW) == [item]
 
 
 def test_session_id_is_cut_to_a_safe_name() -> None:
