@@ -196,6 +196,9 @@ def test_instructions_cover_dependency_findings() -> None:
     assert "pkg:npm/lodash" in instructions
     assert "lockfile" in instructions
     assert "package manager" in instructions
+    assert "for each listed version" in instructions
+    assert "never a command" in instructions
+    assert "skip get_remediation" in instructions
     priority = "Prioritize critical and high severity findings first."
     assert instructions.index("Dependency findings (") < instructions.index(priority)
     assert instructions.endswith(priority)
