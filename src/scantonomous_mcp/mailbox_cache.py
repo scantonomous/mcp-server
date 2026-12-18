@@ -41,6 +41,7 @@ _SECONDS_PER_DAY: Final[int] = 86_400
 _MAX_SESSION_LENGTH: Final[int] = 64
 
 _ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"fnd_[0-9a-f]{24}")
+_ENTITY_TAG: Final[re.Pattern[str]] = re.compile(r'(?:W/)?"[\x21\x23-\x7e]*"')
 #: The name :func:`untold_items` gives a ``told/`` marker: the session key, the finding
 #: id and the digits of the item's ``created_at``.
 MARKER_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]{1,64}-fnd_[0-9a-f]{24}-[0-9]*")
@@ -111,8 +112,9 @@ def read_cache(stage: str) -> Cache | None:
     An item is dropped when its ``id`` does not match ``fnd_`` and 24 hex digits, its
     ``severity`` is not ``critical`` or ``high``, its ``repository`` is not text, or its
     ``created_at`` is not text that reads as an ISO 8601 time. A stored ``etag`` that is
-    not printable ASCII cannot be sent as a header value, so it is read as ``None`` (the
-    items and ``fetched_at`` are kept) and the next refresh asks without a validator.
+    not an entity tag (``"..."`` or ``W/"..."``, of visible ASCII with no space and no
+    inner quote) is read as ``None`` (the items and ``fetched_at`` are kept) and the next
+    refresh asks without a validator.
 
     :param stage: One of :data:`STAGES`.
     :returns: The cache, or ``None`` if the file is missing, unreadable or malformed.
@@ -129,7 +131,7 @@ def read_cache(stage: str) -> Cache | None:
         return None
     if not isinstance(items, list):
         return None
-    if etag is not None and not (etag.isascii() and etag.isprintable()):
+    if etag is not None and _ENTITY_TAG.fullmatch(etag) is None:
         etag = None
     kept = tuple(item for item in map(_safe_item, items) if item is not None)
     return Cache(etag=etag, fetched_at=fetched_at, items=kept)

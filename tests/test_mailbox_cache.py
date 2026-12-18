@@ -162,8 +162,30 @@ def test_missing_or_malformed_cache_reads_as_none() -> None:
 
 @pytest.mark.parametrize(
     ("stored", "expected"),
-    [('W/"\u00e9"', None), ("a\nb", None), ('W/"abc 1"', 'W/"abc 1"')],
-    ids=["not-ascii", "control-character", "printable-ascii"],
+    [
+        ('W/"\u00e9"', None),
+        ('"a\nb"', None),
+        ('W/"abc 1"', None),
+        (' "v1"', None),
+        ('"v1" ', None),
+        ("v1", None),
+        ('"a"b"', None),
+        ('"0123abcd-7"', '"0123abcd-7"'),
+        ('W/"v1"', 'W/"v1"'),
+        ('""', '""'),
+    ],
+    ids=[
+        "not-ascii",
+        "control-character",
+        "space-inside",
+        "leading-space",
+        "trailing-space",
+        "not-quoted",
+        "inner-quote",
+        "strong",
+        "weak",
+        "empty",
+    ],
 )
 def test_read_cache_drops_an_etag_that_cannot_be_sent(stored: str, expected: str | None) -> None:
     items = (_item(1, severity="critical"), _item(2))
