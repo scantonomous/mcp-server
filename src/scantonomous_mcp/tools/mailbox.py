@@ -11,8 +11,11 @@ from ..client import ApiError, ScantonomousClient
 from . import findings
 from .findings import check_finding_id
 
-#: Finding states in which a mailbox item is still worth telling the user about.
-OPEN_STATES: Final[frozenset[str]] = frozenset({"untriaged", "reopened", "will_fix"})
+#: Finding states known to be closed: a mailbox item in one of them is acknowledged.
+#: Any other state, including one this client does not know, is shown to the user.
+CLOSED_STATES: Final[frozenset[str]] = frozenset(
+    {"fixed", "false_positive", "not_production", "duplicate", "accepted_risk"}
+)
 
 MAX_LIST_LIMIT: Final[int] = 100
 MAX_ACK_IDS: Final[int] = 25
@@ -25,10 +28,12 @@ def list_mailbox(client: ScantonomousClient, stage: str, limit: int = 20) -> dic
     """List the mailbox items not yet acknowledged, each with its finding's summary.
 
     Reads ``/mailbox``, then the finding of each of the first *limit* items, in the
-    service's order. An item whose finding answers 404, or is no longer in
-    :data:`OPEN_STATES`, is acknowledged, dropped from the cache and left out: that
-    covers a finding Noise Reduction hid, which publishes no event. An entry that is not
-    an object, or whose ``id`` is not ``fnd_`` and 24 hex digits, is ignored altogether.
+    service's order. An item whose finding answers 404, or whose ``state`` is in
+    :data:`CLOSED_STATES`, is acknowledged, dropped from the cache and left out: that
+    covers a finding Noise Reduction hid, which publishes no event. A finding in any
+    other text state, including one this client does not know, is listed with that
+    state and nothing is acknowledged for it. An entry that is not an object, or whose
+    ``id`` is not ``fnd_`` and 24 hex digits, is ignored altogether.
 
     :param client: API client.
     :param stage: The server's stage; names the cache to update.
@@ -52,7 +57,7 @@ def list_mailbox(client: ScantonomousClient, stage: str, limit: int = 20) -> dic
     items: list[dict[str, Any]] = []
     for entry in entries[:limit]:
         finding_id = entry["id"]
-        finding = _open_finding(client, finding_id)
+        finding = _unclosed_finding(client, finding_id)
         if finding is None:
             client.post(f"/mailbox/{finding_id}/ack")
             _drop_from_cache(stage, [finding_id])
@@ -107,11 +112,11 @@ def _has_valid_id(entry: object) -> bool:
     return isinstance(item_id, str) and _ID_PATTERN.fullmatch(item_id) is not None
 
 
-def _open_finding(client: ScantonomousClient, finding_id: str) -> dict[str, Any] | None:
-    """Return the finding if it is still open, or ``None`` if it is gone or closed.
+def _unclosed_finding(client: ScantonomousClient, finding_id: str) -> dict[str, Any] | None:
+    """Return the finding unless it is gone or known to be closed, else ``None``.
 
-    A finding whose ``state`` is text outside :data:`OPEN_STATES`, including a state this
-    client does not know, counts as closed.
+    Only a 404 or a ``state`` in :data:`CLOSED_STATES` gives ``None``; a finding in any
+    other text state, including one this client does not know, is returned.
 
     :raises ValueError: If the finding answer is not an object, or its ``state`` is not
         text, since neither says the finding is closed.
@@ -128,7 +133,7 @@ def _open_finding(client: ScantonomousClient, finding_id: str) -> dict[str, Any]
     state = finding.get("state")
     if not isinstance(state, str):
         raise ValueError(f"The answer for finding {finding_id} has no text state.")
-    return finding if state in OPEN_STATES else None
+    return None if state in CLOSED_STATES else finding
 
 
 def _checked_ids(finding_ids: object) -> list[str]:

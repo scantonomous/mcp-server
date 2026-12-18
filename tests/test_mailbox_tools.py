@@ -103,8 +103,10 @@ def mailbox_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path
 
 
-def test_open_states() -> None:
-    assert mailbox.OPEN_STATES == frozenset({"untriaged", "reopened", "will_fix"})
+def test_closed_states() -> None:
+    assert mailbox.CLOSED_STATES == frozenset(
+        {"fixed", "false_positive", "not_production", "duplicate", "accepted_risk"}
+    )
 
 
 def test_list_returns_open_items_with_summaries() -> None:
@@ -167,27 +169,26 @@ def test_list_reads_missing_finding_fields_as_none() -> None:
 
 
 def test_list_acknowledges_what_is_no_longer_open() -> None:
-    _seed_cache(1, 2, 3, 4)
+    _seed_cache(1, 2, 3, 4, 5, 6, 7)
     api = FakeApi(
-        mailbox_answer={"items": [_entry(1), _entry(2), _entry(3), _entry(4)]},
+        mailbox_answer={"items": [_entry(n) for n in range(1, 8)]},
         findings={
             _finding_id(1): _finding(1, state="fixed"),
             _finding_id(2): _finding(2, state="false_positive"),
-            # _finding_id(3) answers 404.
-            _finding_id(4): _finding(4),
+            _finding_id(3): _finding(3, state="not_production"),
+            _finding_id(4): _finding(4, state="duplicate"),
+            _finding_id(5): _finding(5, state="accepted_risk"),
+            # _finding_id(6) answers 404.
+            _finding_id(7): _finding(7),
         },
     )
 
     result = mailbox.list_mailbox(_api(api), STAGE)
 
-    assert [item["id"] for item in result["items"]] == [_finding_id(4)]
+    assert [item["id"] for item in result["items"]] == [_finding_id(7)]
     assert result["more"] == 0
-    assert api.posts == [
-        f"/mailbox/{_finding_id(1)}/ack",
-        f"/mailbox/{_finding_id(2)}/ack",
-        f"/mailbox/{_finding_id(3)}/ack",
-    ]
-    assert _cached_ids() == [_finding_id(4)]
+    assert api.posts == [f"/mailbox/{_finding_id(n)}/ack" for n in range(1, 7)]
+    assert _cached_ids() == [_finding_id(7)]
 
 
 def test_list_propagates_an_api_error_other_than_404() -> None:
@@ -277,18 +278,19 @@ def test_list_refuses_a_finding_answer_without_a_text_state(finding: object) -> 
     assert _cached_ids() == [_finding_id(1)]
 
 
-def test_list_acknowledges_a_finding_in_an_unknown_state() -> None:
+def test_list_shows_a_finding_in_an_unknown_state() -> None:
     _seed_cache(1, 2)
     api = FakeApi(
         mailbox_answer={"items": [_entry(1), _entry(2)]},
-        findings={_finding_id(1): _finding(1, state="archived"), _finding_id(2): _finding(2)},
+        findings={_finding_id(1): _finding(1, state="in_progress"), _finding_id(2): _finding(2)},
     )
 
     result = mailbox.list_mailbox(_api(api), STAGE)
 
-    assert [item["id"] for item in result["items"]] == [_finding_id(2)]
-    assert api.posts == [f"/mailbox/{_finding_id(1)}/ack"]
-    assert _cached_ids() == [_finding_id(2)]
+    assert [item["id"] for item in result["items"]] == [_finding_id(1), _finding_id(2)]
+    assert result["items"][0]["state"] == "in_progress"
+    assert api.posts == []
+    assert _cached_ids() == [_finding_id(1), _finding_id(2)]
 
 
 @pytest.mark.parametrize(
