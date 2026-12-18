@@ -141,6 +141,12 @@ def create_server(client_id: str, stage: str = "dev") -> Server:
             "list_findings with scanner_type=ai lists them, get_finding reads one, and "
             "triage_finding and set_finding_label work on them as on any other "
             "finding. get_ai_scan_report gives the scan's executive summary.\n\n"
+            "Dependency findings (scanner Exposure Intelligence, rule_id like "
+            "pkg:npm/lodash) report one upgrade per vulnerable package per lockfile. "
+            "Before acting, check in the lockfile named by file_path that the package "
+            "is still at a listed version. The fix is the upgrade the finding names, "
+            "made with the project's package manager. Advisories with no fixed version "
+            "are not reported.\n\n"
             "Prioritize critical and high severity findings first."
         ),
     )
