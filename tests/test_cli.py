@@ -58,8 +58,72 @@ def test_require_client_id_exits_when_missing(
     assert "No client ID configured for stage 'missing'" in capsys.readouterr().err
 
 
+def _on_path(name: str) -> str:
+    """Stand in for ``cli._program_on_path``: every program is found at a fixed absolute path."""
+    return os.path.join(os.path.abspath(os.sep), "opt", "bin", name)
+
+
+def _must_not_run(*_args: object, **_kwargs: object) -> None:
+    pytest.fail("subprocess.run was called")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in tool is a POSIX shell script")
+def test_program_on_path_skips_relative_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def make_tool(directory: Path, mode: int) -> Path:
+        directory.mkdir()
+        tool = directory / "tool"
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(mode)
+        return tool
+
+    make_tool(tmp_path / "work", 0o755)
+    monkeypatch.chdir(tmp_path / "work")
+    without_tool = tmp_path / "without-tool"
+    without_tool.mkdir()
+    relative_entries = ["", ".", str(without_tool)]
+
+    monkeypatch.setenv("PATH", os.pathsep.join(relative_entries))
+    assert cli._program_on_path("tool") is None
+
+    found = make_tool(tmp_path / "found", 0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([*relative_entries, str(found.parent)]))
+    assert cli._program_on_path("tool") == str(found)
+
+    not_executable = make_tool(tmp_path / "not-executable", 0o600)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(not_executable.parent), str(found.parent)]))
+    assert cli._program_on_path("tool") == str(found)
+
+
+def test_kill_stale_servers_runs_pgrep_by_absolute_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def record(args: list[str], **_kwargs: object) -> SimpleNamespace:
+        calls.append(args)
+        return SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(cli.subprocess, "run", record)
+
+    assert cli._kill_stale_servers() == 0
+    assert len(calls) == 1
+    assert calls[0][0] == _on_path("pgrep")
+    assert calls[0][1:] == ["-f", "scantonomous-mcp.*serve"]
+
+
+def test_kill_stale_servers_returns_zero_when_pgrep_is_not_on_the_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli, "_program_on_path", lambda _name: None)
+    monkeypatch.setattr(cli.subprocess, "run", _must_not_run)
+
+    assert cli._kill_stale_servers() == 0
+
+
 def test_kill_stale_servers_counts_killed_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.os, "getpid", lambda: 100)
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(
         cli.subprocess,
         "run",
@@ -86,6 +150,7 @@ def test_kill_stale_servers_returns_zero_when_pgrep_is_missing(
     def missing_pgrep(*_args, **_kwargs) -> None:
         raise FileNotFoundError("pgrep missing")
 
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", missing_pgrep)
 
     assert cli._kill_stale_servers() == 0
@@ -98,6 +163,7 @@ def _pgrep_cannot_be_run(*_args: object, **_kwargs: object) -> None:
 def test_kill_stale_servers_returns_zero_when_pgrep_cannot_be_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _pgrep_cannot_be_run)
 
     assert cli._kill_stale_servers() == 0
@@ -336,10 +402,33 @@ def _hook_input(session_id: object = "session-1", cwd: object = "/work/web") -> 
     return json.dumps({"session_id": session_id, "cwd": cwd, "prompt": "hello"})
 
 
+def test_origin_remote_runs_git_by_absolute_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
+
+    assert cli._origin_remote("/work/web") == "git@github.com:Acme/Web.git"
+    assert len(calls) == 1
+    args = calls[0]["args"]
+    assert isinstance(args, list)
+    assert args[0] == _on_path("git")
+    assert args[1:] == ["-C", "/work/web", "remote", "get-url", "origin"]
+
+
+def test_origin_remote_is_none_when_git_is_not_on_the_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli, "_program_on_path", lambda _name: None)
+    monkeypatch.setattr(cli.subprocess, "run", _must_not_run)
+
+    assert cli._origin_remote("/work/web") is None
+
+
 def test_hook_prints_for_its_repository_only(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     _write_fresh_cache("dev", (1, REPOSITORY), (2, "github.com/acme/api"))
     calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     first = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
@@ -350,7 +439,7 @@ def test_hook_prints_for_its_repository_only(monkeypatch: pytest.MonkeyPatch) ->
     assert first.output.startswith(
         "Scantonomous security mailbox: 1 new item for this repository (1 high).\n"
     )
-    assert calls[0]["args"] == ["git", "-C", "/work/web", "remote", "get-url", "origin"]
+    assert calls[0]["args"] == [_on_path("git"), "-C", "/work/web", "remote", "get-url", "origin"]
     assert calls[0]["timeout"] == 2
     assert calls[0].get("shell", False) is False
     assert mailbox_cache.hook_ran_within("dev", 60, now=time.time())
@@ -368,6 +457,7 @@ def test_hook_falls_back_to_unknown_session_and_working_directory(
     runner = CliRunner()
     _write_fresh_cache("dev", (1, REPOSITORY))
     calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("https://github.com/acme/web", calls))
     monkeypatch.chdir(tmp_path)
 
@@ -377,7 +467,14 @@ def test_hook_falls_back_to_unknown_session_and_working_directory(
 
     assert result.exit_code == 0
     assert _finding_id(1) in result.output
-    assert calls[0]["args"] == ["git", "-C", str(tmp_path), "remote", "get-url", "origin"]
+    assert calls[0]["args"] == [
+        _on_path("git"),
+        "-C",
+        str(tmp_path),
+        "remote",
+        "get-url",
+        "origin",
+    ]
     told = mailbox_cache.mailbox_dir("dev") / "told"
     assert [marker.name.split("-fnd_")[0] for marker in told.iterdir()] == ["unknown"]
 
@@ -385,6 +482,7 @@ def test_hook_falls_back_to_unknown_session_and_working_directory(
 def test_hook_is_silent_on_trouble(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     def invoke(stdin: str, *args: str) -> None:
@@ -427,6 +525,7 @@ def test_hook_is_silent_on_trouble(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_hook_is_silent_without_a_home_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     def no_home() -> Path:
@@ -458,6 +557,7 @@ def test_hook_gives_up_after_its_time_limit(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(cli, "HOOK_TIME_LIMIT_SECONDS", 0.05)
     monkeypatch.setattr(cli.os, "_exit", record_exit)
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", slow_git)
 
     result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
@@ -473,6 +573,7 @@ def test_hook_is_silent_when_its_time_limit_cannot_be_started(
     runner = CliRunner()
     _write_fresh_cache("dev", (1, REPOSITORY))
     calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     def cannot_start(_timer: threading.Timer) -> None:
@@ -635,6 +736,7 @@ def test_logout_clears_the_cache_when_pgrep_cannot_be_run(
 
     monkeypatch.setattr(auth, "AuthManager", DummyManager)
     monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
+    monkeypatch.setattr(cli, "_program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _pgrep_cannot_be_run)
     _write_fresh_cache("dev", (1, REPOSITORY))
     _write_fresh_cache("prod", (1, REPOSITORY))
