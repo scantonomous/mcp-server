@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import httpx
+import keyring.errors
 import pytest
 
 from scantonomous_mcp import mailbox_cache, mailbox_refresh
@@ -123,6 +124,20 @@ def test_fresh_cache_is_not_asked_again() -> None:
     assert api.calls == [("/mailbox", ETAG)]
 
 
+@pytest.mark.parametrize(
+    "fetched_at",
+    [NOW - mailbox_refresh.REFRESH_SECONDS, NOW + 60],
+    ids=["exactly-refresh-seconds-old", "in-the-future"],
+)
+def test_cache_at_the_edges_is_not_fresh(fetched_at: float) -> None:
+    mailbox_cache.mark_hook_run(STAGE, now=NOW)
+    _write_cache(fetched_at=fetched_at, items=(_item(1),))
+    api = FakeApi((304, ETAG, None))
+
+    assert mailbox_refresh.refresh_once(_api(api), STAGE, now=NOW) == "not_modified"
+    assert api.calls == [("/mailbox", ETAG)]
+
+
 def test_304_keeps_items_and_moves_the_clock() -> None:
     items = (_item(1, severity="critical"), _item(2))
     mailbox_cache.mark_hook_run(STAGE, now=NOW)
@@ -177,8 +192,9 @@ def test_200_replaces_an_old_cache() -> None:
         AuthError("Not authenticated"),
         ApiError(503, "unavailable"),
         httpx.ConnectError("connection refused"),
+        keyring.errors.KeyringLocked("locked"),
     ],
-    ids=["auth", "api", "connect"],
+    ids=["auth", "api", "connect", "keyring"],
 )
 def test_failure_keeps_the_cache(error: BaseException) -> None:
     mailbox_cache.mark_hook_run(STAGE, now=NOW)
@@ -290,6 +306,8 @@ def test_failure_log_names_the_error_but_no_secret(caplog: pytest.LogCaptureFixt
     with caplog.at_level("DEBUG", logger="scantonomous_mcp.mailbox_refresh"):
         assert mailbox_refresh.refresh_once(_api(api), STAGE, now=NOW) == "failed"
 
+    records = [r for r in caplog.records if r.name == "scantonomous_mcp.mailbox_refresh"]
+    assert [r.levelname for r in records] == ["DEBUG"]
     text = caplog.text
     assert "ApiError" in text
     assert "429" in text

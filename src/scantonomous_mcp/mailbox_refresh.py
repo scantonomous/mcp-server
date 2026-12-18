@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import httpx
+import keyring.errors
 
 from . import mailbox_cache
 from .auth import AuthError
@@ -50,6 +51,7 @@ def refresh_once(api: ScantonomousClient, stage: str, *, now: float) -> str:
     Otherwise it asks ``/mailbox`` with the cached ETag. A 304 rewrites the cache with
     ``fetched_at`` set to *now* (``not_modified``); a 200 writes the new items and ETag
     (``updated``). An :class:`AuthError`, :class:`ApiError`, :class:`httpx.HTTPError`,
+    :class:`keyring.errors.KeyringError` (a locked or unreachable keychain),
     :class:`OSError` or :class:`ValueError` answers ``failed``, leaves the cache as it was
     and starts the pause.
 
@@ -69,7 +71,14 @@ def refresh_once(api: ScantonomousClient, stage: str, *, now: float) -> str:
         if last_failure is not None and 0 <= now - last_failure < REFRESH_SECONDS:
             return "failed"
         outcome = _fetch(api, stage, cache, now=now)
-    except (AuthError, ApiError, httpx.HTTPError, OSError, ValueError) as e:
+    except (
+        AuthError,
+        ApiError,
+        httpx.HTTPError,
+        keyring.errors.KeyringError,
+        OSError,
+        ValueError,
+    ) as e:
         _last_failure[stage] = now
         status = f" (status {e.status_code})" if isinstance(e, ApiError) else ""
         logger.debug("Mailbox refresh failed: %s%s", type(e).__name__, status)

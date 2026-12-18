@@ -155,8 +155,8 @@ class AuthManager:
             try:
                 self._tokens = self._refresh_tokens(refresh_token)
                 return self._tokens.access_token
-            except AuthError:
-                logger.info("Refresh token expired, re-auth required")
+            except AuthError as e:
+                logger.info("Token refresh failed: %s", e)
 
         raise AuthError("Not authenticated. Please run: scantonomous-mcp login")
 

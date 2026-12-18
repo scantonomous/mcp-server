@@ -160,6 +160,33 @@ def test_get_access_token_raises_when_refresh_fails(monkeypatch: pytest.MonkeyPa
         manager.get_access_token()
 
 
+def test_get_access_token_logs_the_refresh_failure_reason(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    manager = _make_manager()
+    manager._tokens = auth.TokenSet(
+        access_token="expired",
+        id_token="expired-id",
+        refresh_token="refresh-token",
+        expires_at=0,
+    )
+    _stored_credential(monkeypatch, "refresh-token")
+    monkeypatch.setattr(
+        manager._http,
+        "post",
+        MagicMock(return_value=FakeResponse(503, text="body-detail")),
+    )
+
+    with caplog.at_level("INFO", logger="scantonomous_mcp.auth"):
+        with pytest.raises(auth.AuthError, match="scantonomous-mcp login"):
+            manager.get_access_token()
+
+    assert "503" in caplog.text
+    assert "expired" not in caplog.text
+    assert "body-detail" not in caplog.text
+    assert "refresh-token" not in caplog.text
+
+
 def test_get_id_token_returns_refreshed_id_token(monkeypatch: pytest.MonkeyPatch) -> None:
     manager = _make_manager()
     manager._tokens = auth.TokenSet(
