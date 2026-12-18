@@ -378,3 +378,42 @@ def test_loop_starts_without_a_markers_directory(monkeypatch: pytest.MonkeyPatch
         asyncio.run(mailbox_refresh.refresh_loop(_api(FakeApi()), STAGE))
 
     assert slept == [mailbox_refresh.TICK_SECONDS]
+
+
+def _age(path: Path, days: float) -> None:
+    then = time.time() - days * DAY
+    os.utime(path, (then, then))
+
+
+def test_cleanup_keeps_an_old_file_that_is_not_a_marker() -> None:
+    told = mailbox_cache.mailbox_dir(STAGE) / "told"
+    told.mkdir(parents=True)
+    notes = told / "notes.txt"
+    marker = told / f"s1-{_finding_id(1)}-20261101000000"
+    notes.write_text("keep me", encoding="utf-8")
+    marker.touch()
+    _age(notes, 40)
+    _age(marker, 40)
+
+    mailbox_refresh._delete_old_markers(STAGE)
+
+    assert not marker.exists()
+    assert notes.exists()
+
+
+def test_cleanup_through_a_linked_directory_keeps_other_files(tmp_path: Path) -> None:
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    notes = elsewhere / "notes.txt"
+    notes.write_text("keep me", encoding="utf-8")
+    _age(notes, 40)
+    told = mailbox_cache.mailbox_dir(STAGE) / "told"
+    told.parent.mkdir(parents=True)
+    try:
+        told.symlink_to(elsewhere, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("a symbolic link cannot be made here")
+
+    mailbox_refresh._delete_old_markers(STAGE)
+
+    assert notes.exists()

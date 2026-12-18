@@ -153,8 +153,9 @@ def _items_from(body: Any) -> tuple[CachedItem, ...]:
 def _delete_old_markers(stage: str) -> None:
     """Delete ``told/`` markers last modified more than ``MAX_ITEM_AGE_DAYS`` days ago.
 
-    A missing directory, or no home directory, is skipped; so is a marker that cannot be
-    read or deleted.
+    Only an entry whose whole name matches :data:`mailbox_cache.MARKER_NAME` counts as a
+    marker; any other entry is left alone, however old. A missing directory, or no home
+    directory, is skipped; so is a marker that cannot be read or deleted.
 
     :raises ValueError: If *stage* is not in :data:`mailbox_cache.STAGES`.
     """
@@ -165,7 +166,10 @@ def _delete_old_markers(stage: str) -> None:
         return
     for marker in markers:
         try:
-            if marker.lstat().st_mtime < oldest:
+            if (
+                mailbox_cache.MARKER_NAME.fullmatch(marker.name) is not None
+                and marker.lstat().st_mtime < oldest
+            ):
                 marker.unlink()
         except OSError:
             continue

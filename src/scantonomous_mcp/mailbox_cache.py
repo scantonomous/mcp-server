@@ -41,6 +41,9 @@ _SECONDS_PER_DAY: Final[int] = 86_400
 _MAX_SESSION_LENGTH: Final[int] = 64
 
 _ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"fnd_[0-9a-f]{24}")
+#: The name :func:`untold_items` gives a ``told/`` marker: the session key, the finding
+#: id and the digits of the item's ``created_at``.
+MARKER_NAME: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]{1,64}-fnd_[0-9a-f]{24}-[0-9]*")
 _SEVERITIES: Final[frozenset[str]] = frozenset({"critical", "high"})
 _SESSION_UNSAFE: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9_-]")
 _NOT_DIGITS: Final[re.Pattern[str]] = re.compile(r"[^0-9]")
