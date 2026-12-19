@@ -21,7 +21,7 @@ Use `create_scan` for traditional scanner coverage (SAST/SCA/secrets), or `creat
 When reviewing findings, follow this process for each finding:
 
 1. **Get details:** Call `get_finding` to see the full description, code evidence, file path, and line numbers
-2. **Get remediation:** Call `get_remediation` for the AI-suggested fix
+2. **Get remediation:** Call `get_remediation` for the AI-suggested fix (not for dependency findings)
 3. **Read the source:** Read the actual source file at the indicated location to understand the context
 4. **Decide:**
    - **True positive (fixable):** Apply the fix, verify tests pass, then call `triage_finding` with `state=fixed`

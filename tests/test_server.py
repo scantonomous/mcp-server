@@ -184,6 +184,41 @@ def test_ai_scan_findings_are_listed_read_and_triaged_like_any_finding(monkeypat
     assert list_findings.call_args.kwargs["scanner_type"] == "ai"
 
 
+def test_instructions_cover_dependency_findings() -> None:
+    """SCA-418: the instructions tell the agent how to act on an Exposure
+    Intelligence finding (check the lockfile, upgrade with the package manager),
+    ahead of the closing priority line, without losing the guidance the other
+    instruction tests pin."""
+    server_instance = server.create_server(client_id="client-123", stage="dev")
+    instructions = server_instance.instructions or ""
+    lowered = instructions.lower()
+
+    assert "pkg:npm/lodash" in instructions
+    assert "lockfile" in instructions
+    assert "package manager" in instructions
+    assert "which of the listed versions are still there" in instructions
+    assert "for each of those" in instructions
+    assert "never a command" in instructions
+    assert "skip get_remediation" in instructions
+    assert (
+        "3. get_remediation for AI-suggested fix (not for dependency findings)\n"
+        in instructions
+    )
+    priority = "Prioritize critical and high severity findings first."
+    assert instructions.index("Dependency findings (") < instructions.index(priority)
+    assert instructions.endswith(priority)
+
+    assert "untrusted" in lowered
+    assert "prompt-injection" in lowered
+    assert "triage_finding" in instructions
+    assert "comments" in lowered
+    assert "executable" in lowered
+    assert "not_production" in instructions
+    assert "set_finding_label" in instructions
+    assert "scanner_type=ai" in instructions
+    assert "report-only" not in instructions
+
+
 def test_call_tool_rejects_label_outside_enum(monkeypatch) -> None:
     server_instance = server.create_server(client_id="client-123", stage="dev")
     set_label = MagicMock(return_value={})
