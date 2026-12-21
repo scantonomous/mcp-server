@@ -109,8 +109,8 @@ kept; running it again replaces the mailbox hook instead of adding a second one.
 
 The hook only reads a cache that a running Scantonomous server fills, so the server must
 be registered in each client. `init` registers it in Claude Code; for Codex, follow
-[Codex](#codex) above. Codex then asks you to trust the folder, and to review the new
-hook: choose "Trust all and continue" once.
+[Codex](#codex) above. In Codex, trust the folder when it asks, then open `/hooks` and
+trust the Scantonomous mailbox hook (the one running `scantonomous-mcp ... mailbox-hook`).
 
 Notices start at the second prompt of a session. The hook reads no credential and uses
 no network. When there are new items for the current repository, it adds this to the

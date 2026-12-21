@@ -24,33 +24,12 @@ GIT_TIME_LIMIT_SECONDS = 2
 MAILBOX_PLATFORMS = frozenset({"darwin", "linux"})
 
 
-def _program_on_path(name: str) -> str | None:
-    """Find a program in the directories of ``PATH``, in order.
-
-    The current directory and relative ``PATH`` entries are never searched: on Windows a
-    program named without a path is looked for in the current directory first, and the
-    prompt hook's current directory is a repository that anyone may have put a program in.
-
-    :param name: The program's name, without ``.exe``; ``.exe`` is added on Windows.
-    :returns: The absolute path of the first executable file found, or ``None``.
-    :rtype: str | None
-    """
-    filename = name + ".exe" if os.name == "nt" else name
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
-        if not entry or not os.path.isabs(entry):
-            continue
-        candidate = os.path.join(entry, filename)
-        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
-            return candidate
-    return None
-
-
 def _kill_stale_servers() -> int:
     """Kill any running ``scantonomous-mcp serve`` processes except ourselves.
 
     :returns: Number of processes killed.
     """
-    pgrep = _program_on_path("pgrep")
+    pgrep = hook_install.program_on_path("pgrep")
     if pgrep is None:
         return 0
     my_pid = os.getpid()
@@ -302,7 +281,8 @@ def _install_mailbox_hooks(stage: str) -> None:
     if codex_path is not None:
         click.echo(f"Mailbox hook written to {codex_path}", err=True)
         click.echo("In Codex, trust the folder when it asks,", err=True)
-        click.echo('then choose "Trust all and continue" for the hook once.', err=True)
+        click.echo("then open /hooks and trust the Scantonomous mailbox hook", err=True)
+        click.echo("(the one running scantonomous-mcp ... mailbox-hook).", err=True)
         click.echo(
             'Then register the Scantonomous server in Codex too; see "Codex" in the README.',
             err=True,
@@ -472,7 +452,7 @@ def _origin_remote(cwd: str) -> str | None:
     :returns: The URL, or ``None`` if git is missing, fails, or takes too long.
     :rtype: str | None
     """
-    git = _program_on_path("git")
+    git = hook_install.program_on_path("git")
     if git is None:
         return None
     try:

@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import stat
 import tempfile
 from pathlib import Path
@@ -76,12 +75,33 @@ def _home() -> Path:
     return Path.home()
 
 
+def program_on_path(name: str) -> str | None:
+    """Find a program in the directories of ``PATH``, in order.
+
+    The current directory and relative ``PATH`` entries are never searched: on Windows a
+    program named without a path is looked for in the current directory first, and the
+    prompt hook's current directory is a repository that anyone may have put a program in.
+
+    :param name: The program's name, without ``.exe``; ``.exe`` is added on Windows.
+    :returns: The absolute path of the first executable file found, or ``None``.
+    :rtype: str | None
+    """
+    filename = name + ".exe" if os.name == "nt" else name
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if not entry or not os.path.isabs(entry):
+            continue
+        candidate = os.path.join(entry, filename)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
 def hook_command(stage: str, *, absolute: bool) -> str:
     """Return the command line a client runs for the hook.
 
     :param stage: One of :data:`mailbox_cache.STAGES`.
-    :param absolute: Name the program by the resolved path ``shutil.which`` finds, quoted
-        for a shell, instead of by its name.
+    :param absolute: Name the program by the resolved path :func:`program_on_path` finds,
+        quoted for a shell, instead of by its name.
     :returns: ``scantonomous-mcp --stage <stage> mailbox-hook``.
     :rtype: str
     :raises ValueError: If *stage* is not in :data:`mailbox_cache.STAGES`.
@@ -95,7 +115,7 @@ def hook_command(stage: str, *, absolute: bool) -> str:
         )
     program = _PROGRAM
     if absolute:
-        found = shutil.which(_PROGRAM)
+        found = program_on_path(_PROGRAM)
         if found is None:
             raise FileNotFoundError(f"{_PROGRAM} is not on PATH")
         program = shlex.quote(str(Path(found).resolve()))
@@ -310,8 +330,9 @@ def _is_mailbox_hook(hook: object) -> bool:
 
     The command must split into exactly ``<program> --stage <stage> mailbox-hook``, where
     the program is named ``scantonomous-mcp`` (by name or by path) and the stage is one of
-    :data:`mailbox_cache.STAGES`, so a user's own hook whose command merely contains that
-    text is never touched.
+    :data:`mailbox_cache.STAGES`, and must be written exactly as :func:`shlex.join` writes
+    those words. So a user's own hook whose command merely contains that text, or joins it
+    to another command with a shell operator, is never touched.
     """
     if not isinstance(hook, dict):
         return False
@@ -326,7 +347,8 @@ def _is_mailbox_hook(hook: object) -> bool:
         return False
     program, flag, stage, subcommand = words
     return (
-        os.path.basename(program) == _PROGRAM
+        command == shlex.join(words)
+        and os.path.basename(program) == _PROGRAM
         and flag == "--stage"
         and stage in mailbox_cache.STAGES
         and subcommand == _HOOK_SUBCOMMAND

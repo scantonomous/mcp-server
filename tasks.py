@@ -245,8 +245,8 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
             told = mailbox_cache.mailbox_dir(stage) / "told"
         prompt = shlex.quote(HOOK_CHECK_PROMPT)
         for client, command in (
-            ("claude", f"claude -p {prompt} --output-format json"),
-            ("codex", f"codex exec {prompt}"),
+            ("claude", f"claude -p {prompt} --output-format json < /dev/null"),
+            ("codex", f"codex exec {prompt} < /dev/null"),
         ):
             if shutil.which(client) is None:
                 raise Exit(f"hook-check: {client} is not on PATH", code=1)

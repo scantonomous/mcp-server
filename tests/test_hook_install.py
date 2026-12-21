@@ -26,17 +26,18 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """A stand-in ``scantonomous-mcp`` that ``shutil.which`` finds, in a path with a space."""
+    """A stand-in ``scantonomous-mcp``, alone on ``PATH``, in a directory with a space."""
     directory = tmp_path / "tool bin"
     directory.mkdir()
+    executable = _stand_in(directory)
+    monkeypatch.setenv("PATH", str(directory))
+    return executable
+
+
+def _stand_in(directory: Path, mode: int = 0o755) -> Path:
     executable = directory / "scantonomous-mcp"
     executable.write_text("#!/bin/sh\n", encoding="utf-8")
-    executable.chmod(0o755)
-    monkeypatch.setattr(
-        hook_install.shutil,
-        "which",
-        lambda name: str(executable) if name == "scantonomous-mcp" else None,
-    )
+    executable.chmod(mode)
     return executable
 
 
@@ -55,7 +56,9 @@ def test_hook_command_shapes(program: Path, monkeypatch: pytest.MonkeyPatch) -> 
     assert quoted.startswith("'")  # the stand-in's path has a space
     assert absolute == f"{quoted} --stage beta mailbox-hook"
 
-    monkeypatch.setattr(hook_install.shutil, "which", lambda _name: None)
+    empty = program.parent.parent / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
     with pytest.raises(FileNotFoundError, match="scantonomous-mcp"):
         hook_install.hook_command("dev", absolute=True)
 
@@ -70,16 +73,63 @@ def test_absolute_command_names_the_target_of_a_link(
     links.mkdir()
     link = links / "scantonomous-mcp"
     link.symlink_to(program)
-    monkeypatch.setattr(
-        hook_install.shutil,
-        "which",
-        lambda name: str(link) if name == "scantonomous-mcp" else None,
-    )
+    monkeypatch.setenv("PATH", str(links))
 
     command = hook_install.hook_command("dev", absolute=True)
 
     assert command == f"{shlex.quote(str(program.resolve()))} --stage dev mailbox-hook"
     assert not command.startswith(shlex.quote(str(link)))
+
+
+def test_absolute_command_skips_relative_path_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relative = tmp_path / "relative"
+    relative.mkdir()
+    _stand_in(relative)
+    absolute = tmp_path / "absolute"
+    absolute.mkdir()
+    program = _stand_in(absolute)
+    monkeypatch.chdir(tmp_path)
+
+    monkeypatch.setenv("PATH", os.pathsep.join(["relative", str(absolute)]))
+    assert (
+        hook_install.hook_command("dev", absolute=True)
+        == f"{shlex.quote(str(program.resolve()))} --stage dev mailbox-hook"
+    )
+
+    monkeypatch.setenv("PATH", "relative")
+    with pytest.raises(FileNotFoundError, match="scantonomous-mcp"):
+        hook_install.hook_command("dev", absolute=True)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the stand-in tool is a POSIX shell script")
+def test_program_on_path_skips_relative_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def make_tool(directory: Path, mode: int) -> Path:
+        directory.mkdir()
+        tool = directory / "tool"
+        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        tool.chmod(mode)
+        return tool
+
+    make_tool(tmp_path / "work", 0o755)
+    monkeypatch.chdir(tmp_path / "work")
+    without_tool = tmp_path / "without-tool"
+    without_tool.mkdir()
+    relative_entries = ["", ".", str(without_tool)]
+
+    monkeypatch.setenv("PATH", os.pathsep.join(relative_entries))
+    assert hook_install.program_on_path("tool") is None
+
+    found = make_tool(tmp_path / "found", 0o755)
+    monkeypatch.setenv("PATH", os.pathsep.join([*relative_entries, str(found.parent)]))
+    assert hook_install.program_on_path("tool") == str(found)
+
+    not_executable = make_tool(tmp_path / "not-executable", 0o600)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(not_executable.parent), str(found.parent)]))
+    assert hook_install.program_on_path("tool") == str(found)
 
 
 def test_claude_hook_is_added_once(home: Path) -> None:
@@ -190,6 +240,7 @@ def test_only_the_exact_hook_command_is_ours(home: Path) -> None:
         _mailbox_entry("scantonomous-mcp status && echo mailbox-hook"),
         _mailbox_entry("scantonomous-mcp --stage nope mailbox-hook"),
         _mailbox_entry("scantonomous-mcp --client dev mailbox-hook"),
+        _mailbox_entry("log-prompt&&/opt/scantonomous-mcp --stage dev mailbox-hook"),
     ]
     program = shlex.quote("/opt/my tools/scantonomous-mcp")
     for stage in sorted(mailbox_cache.STAGES):
