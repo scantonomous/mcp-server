@@ -142,6 +142,10 @@ the expected shape, is never rewritten: both commands name it and exit 1, and
 
 ## Uninstall
 
+If you turned the security mailbox on, run `scantonomous-mcp --stage <stage> mailbox-off`
+first: its hooks are registered in Claude Code and Codex separately, and would keep trying
+to run the program after it is gone.
+
 ### Remove from Claude Code
 
 ```bash

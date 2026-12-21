@@ -18,7 +18,7 @@ import shutil
 import stat
 import tempfile
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 from . import mailbox_cache
 
@@ -54,6 +54,17 @@ class HooksNotRemovedError(Exception):
         super().__init__("; ".join(str(error) for error in errors))
         self.removed = removed
         self.errors = errors
+
+
+class _DuplicateKeyError(ValueError):
+    """A JSON object names the same key twice.
+
+    :param key: The key.
+    """
+
+    def __init__(self, key: str) -> None:
+        super().__init__(f"duplicate key {key!r}")
+        self.key = key
 
 
 def _home() -> Path:
@@ -219,9 +230,10 @@ def _load(path: Path) -> dict[str, Any] | None:
     """Read a client file and check that its hooks can be edited.
 
     :returns: The settings, or ``None`` if the file does not exist.
-    :raises SettingsFileError: If the file is not valid JSON, is not an object, has a
-        ``hooks`` that is not an object or a ``UserPromptSubmit`` that is not a list, or
-        cannot be read.
+    :raises SettingsFileError: If the file is not valid JSON (``NaN`` and ``Infinity``
+        included), names a key twice in one object, is not an object, has a ``hooks`` that
+        is not an object or a ``UserPromptSubmit`` that is not a list, or cannot be read: a
+        rewrite of such a file would not keep what the user wrote.
     """
     try:
         raw = path.read_bytes()
@@ -230,7 +242,11 @@ def _load(path: Path) -> dict[str, Any] | None:
     except OSError as e:
         raise SettingsFileError(path, f"could not be read ({e.strerror})") from e
     try:
-        settings = json.loads(raw)
+        settings = json.loads(
+            raw, object_pairs_hook=_object_of_unique_keys, parse_constant=_refuse_constant
+        )
+    except _DuplicateKeyError as e:
+        raise SettingsFileError(path, f"has the key {json.dumps(e.key)} more than once") from e
     except (ValueError, RecursionError) as e:
         raise SettingsFileError(path, "is not valid JSON") from e
     if not isinstance(settings, dict):
@@ -242,6 +258,27 @@ def _load(path: Path) -> dict[str, Any] | None:
         if _EVENT in hooks and not isinstance(hooks[_EVENT], list):
             raise SettingsFileError(path, f'has a "hooks.{_EVENT}" that is not a list')
     return settings
+
+
+def _object_of_unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a JSON object, refusing a key it names twice.
+
+    :raises _DuplicateKeyError: If a key appears twice.
+    """
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise _DuplicateKeyError(key)
+        result[key] = value
+    return result
+
+
+def _refuse_constant(name: str) -> NoReturn:
+    """Refuse ``NaN``, ``Infinity`` and ``-Infinity``, which JSON does not have.
+
+    :raises ValueError: Always.
+    """
+    raise ValueError(f"{name} is not JSON")
 
 
 def _without_mailbox_hooks(groups: list[object]) -> tuple[list[object], bool]:
@@ -271,9 +308,10 @@ def _without_mailbox_hooks(groups: list[object]) -> tuple[list[object], bool]:
 def _is_mailbox_hook(hook: object) -> bool:
     """Tell whether *hook* is a handler running our command, as :func:`hook_command` writes it.
 
-    The command's first word must be a program named ``scantonomous-mcp`` (by name or by
-    path) and its last word ``mailbox-hook``, so a user's own hook whose command merely
-    contains that text is never touched.
+    The command must split into exactly ``<program> --stage <stage> mailbox-hook``, where
+    the program is named ``scantonomous-mcp`` (by name or by path) and the stage is one of
+    :data:`mailbox_cache.STAGES`, so a user's own hook whose command merely contains that
+    text is never touched.
     """
     if not isinstance(hook, dict):
         return False
@@ -284,8 +322,14 @@ def _is_mailbox_hook(hook: object) -> bool:
         words = shlex.split(command)
     except ValueError:
         return False
+    if len(words) != 4:
+        return False
+    program, flag, stage, subcommand = words
     return (
-        len(words) >= 2 and os.path.basename(words[0]) == _PROGRAM and words[-1] == _HOOK_SUBCOMMAND
+        os.path.basename(program) == _PROGRAM
+        and flag == "--stage"
+        and stage in mailbox_cache.STAGES
+        and subcommand == _HOOK_SUBCOMMAND
     )
 
 

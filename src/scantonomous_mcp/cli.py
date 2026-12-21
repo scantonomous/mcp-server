@@ -316,10 +316,16 @@ def mailbox_off(ctx: click.Context) -> None:
     """Turn the security mailbox off.
 
     Removes the mailbox hook from ``~/.claude/settings.json`` and ``~/.codex/hooks.json``
-    and deletes the stage's mailbox cache. A file that cannot be edited safely is left as
-    it was, named, and the command exits 1 after doing the rest.
+    and deletes the stage's mailbox cache. An unknown stage exits 1 before anything is
+    changed. A file that cannot be edited safely is left as it was, named, and the command
+    exits 1 after doing the rest.
     """
     stage = ctx.obj["stage"]
+    try:
+        hook_install.hook_command(stage, absolute=False)
+    except ValueError as e:
+        click.echo(f"Error: {e}.", err=True)
+        sys.exit(1)
     failed = False
     try:
         removed = hook_install.remove_hooks()

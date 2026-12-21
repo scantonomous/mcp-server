@@ -183,17 +183,60 @@ def test_only_our_own_hook_is_replaced_or_removed(home: Path) -> None:
     assert hook_install.remove_hooks() == []
 
 
+def test_only_the_exact_hook_command_is_ours(home: Path) -> None:
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    user_groups = [
+        _mailbox_entry("scantonomous-mcp status && echo mailbox-hook"),
+        _mailbox_entry("scantonomous-mcp --stage nope mailbox-hook"),
+        _mailbox_entry("scantonomous-mcp --client dev mailbox-hook"),
+    ]
+    program = shlex.quote("/opt/my tools/scantonomous-mcp")
+    for stage in sorted(mailbox_cache.STAGES):
+        ours = [
+            _mailbox_entry(f"scantonomous-mcp --stage {stage} mailbox-hook"),
+            _mailbox_entry(f"{program} --stage {stage} mailbox-hook"),
+        ]
+        settings.write_text(
+            json.dumps({"hooks": {"UserPromptSubmit": user_groups + ours}}), encoding="utf-8"
+        )
+
+        hook_install.install_claude_hook(stage)
+
+        assert json.loads(settings.read_text(encoding="utf-8"))["hooks"]["UserPromptSubmit"] == [
+            *user_groups,
+            _mailbox_entry(f"scantonomous-mcp --stage {stage} mailbox-hook"),
+        ]
+
+        settings.write_text(
+            json.dumps({"hooks": {"UserPromptSubmit": user_groups + ours}}), encoding="utf-8"
+        )
+
+        assert hook_install.remove_hooks() == [settings]
+        assert json.loads(settings.read_text(encoding="utf-8")) == {
+            "hooks": {"UserPromptSubmit": user_groups}
+        }
+        assert hook_install.remove_hooks() == []
+
+
 @pytest.mark.parametrize(
-    "content",
+    ("content", "reason"),
     [
-        "{",
-        "[]",
-        '{"hooks": []}',
-        '{"hooks": null}',
-        '{"hooks": {"UserPromptSubmit": {}}}',
+        ("{", "is not valid JSON"),
+        ("[]", "does not hold a JSON object"),
+        ('{"hooks": []}', 'has a "hooks" that is not an object'),
+        ('{"hooks": null}', 'has a "hooks" that is not an object'),
+        ('{"hooks": {"UserPromptSubmit": {}}}', 'has a "hooks.UserPromptSubmit" that is not a list'),
+        ('{"x": NaN}', "is not valid JSON"),
+        ('{"x": -Infinity}', "is not valid JSON"),
+        ('{"x": 1, "x": 2}', 'has the key "x" more than once'),
+        (
+            '{"permissions": {"allow": [{"a": 1, "b": 2, "a": 3}]}}',
+            'has the key "a" more than once',
+        ),
     ],
 )
-def test_unsafe_settings_are_left_alone(home: Path, content: str) -> None:
+def test_unsafe_settings_are_left_alone(home: Path, content: str, reason: str) -> None:
     settings = home / ".claude" / "settings.json"
     settings.parent.mkdir()
     settings.write_bytes(content.encode())
@@ -201,7 +244,7 @@ def test_unsafe_settings_are_left_alone(home: Path, content: str) -> None:
     with pytest.raises(hook_install.SettingsFileError) as raised:
         hook_install.install_claude_hook("dev")
     assert raised.value.path == settings
-    assert str(settings) in str(raised.value)
+    assert str(raised.value) == f"{settings} {reason}; it was left as it was."
 
     with pytest.raises(hook_install.HooksNotRemovedError) as not_removed:
         hook_install.remove_hooks()

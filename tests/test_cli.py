@@ -994,6 +994,22 @@ def test_off_keeps_a_malformed_file_and_cleans_the_other(client_home: Path) -> N
     assert not mailbox_cache.mailbox_dir("dev").exists()
 
 
+def test_off_checks_the_stage_before_changing_anything(client_home: Path) -> None:
+    runner = CliRunner()
+    (client_home / ".codex").mkdir()
+    result = runner.invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+    assert result.exit_code == 0, result.output
+    files = (client_home / ".claude" / "settings.json", client_home / ".codex" / "hooks.json")
+    before = [path.read_bytes() for path in files]
+
+    result = runner.invoke(cli.main, ["--stage", "nope", "mailbox-off"])
+
+    assert result.exit_code == 1, result.output
+    assert "not 'nope'" in result.output
+    assert "Removed the mailbox hook" not in result.output
+    assert [path.read_bytes() for path in files] == before
+
+
 def test_init_without_the_flag_is_unchanged(client_home: Path) -> None:
     (client_home / ".codex").mkdir()
 

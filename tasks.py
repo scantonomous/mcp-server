@@ -214,12 +214,14 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
     """Check that Claude Code and Codex on this machine show a mailbox notice.
 
     Runs on the releaser's machine, where ``init --mailbox`` was run for *stage* and
-    ``claude`` and ``codex`` are signed in. Writes a one-item cache under a temporary
-    ``SCANTONOMOUS_MAILBOX_HOME``, for a scratch git repository it creates there, then runs
-    ``claude -p`` and ``codex exec`` with an unrelated prompt in that repository. Passes
-    when, after each client's run, the hook has left its ``told/`` marker for the item:
-    the hook creates it exactly when it prints the item, so the check does not depend on
-    what the model says. The markers are deleted between the two clients.
+    ``claude`` and ``codex`` are signed in. Under a temporary ``SCANTONOMOUS_MAILBOX_HOME``
+    it creates a scratch git repository, then runs ``claude -p`` and ``codex exec`` with an
+    unrelated prompt in that repository. Right before each client runs, it deletes the
+    ``told/`` markers and writes a one-item cache whose item has a new id: the notice asks
+    the agent to acknowledge the item, which removes it from the cache. Passes when, after
+    each client's run, the hook has left its ``told/`` marker for that client's item: the
+    hook creates it exactly when it prints the item, so the check does not depend on what
+    the model says.
 
     :param ctx: Invoke context.
     :param stage: The stage the hook was registered for.
@@ -227,7 +229,6 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
     """
     from scantonomous_mcp import mailbox_cache
 
-    item_id = "fnd_" + secrets.token_hex(12)
     repository = mailbox_cache.repository_from_remote(HOOK_CHECK_REMOTE)
     if repository is None:
         raise Exit(f"hook-check: cannot read {HOOK_CHECK_REMOTE} as a repository", code=1)
@@ -240,16 +241,7 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
             hide=True,
         )
         environment = {mailbox_cache.MAILBOX_HOME_ENV: home}
-        item = mailbox_cache.CachedItem(
-            id=item_id,
-            repository=repository,
-            severity="critical",
-            created_at=datetime.now(UTC).isoformat(),
-        )
         with mock.patch.dict(os.environ, environment):
-            mailbox_cache.write_cache(
-                stage, mailbox_cache.Cache(etag=None, fetched_at=time.time(), items=(item,))
-            )
             told = mailbox_cache.mailbox_dir(stage) / "told"
         prompt = shlex.quote(HOOK_CHECK_PROMPT)
         for client, command in (
@@ -259,6 +251,16 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
             if shutil.which(client) is None:
                 raise Exit(f"hook-check: {client} is not on PATH", code=1)
             shutil.rmtree(told, ignore_errors=True)
+            item = mailbox_cache.CachedItem(
+                id="fnd_" + secrets.token_hex(12),
+                repository=repository,
+                severity="critical",
+                created_at=datetime.now(UTC).isoformat(),
+            )
+            with mock.patch.dict(os.environ, environment):
+                mailbox_cache.write_cache(
+                    stage, mailbox_cache.Cache(etag=None, fetched_at=time.time(), items=(item,))
+                )
             with ctx.cd(scratch):
                 result = ctx.run(
                     command,
@@ -271,7 +273,7 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
             if result is None or not result.ok:
                 raise Exit(f"hook-check: {client} failed", code=1)
             told_names = [path.name for path in told.iterdir()] if told.is_dir() else []
-            if not any(item_id in name for name in told_names):
+            if not any(item.id in name for name in told_names):
                 raise Exit(
                     f"hook-check: {client}'s hook did not print the mailbox item; is the"
                     f" hook registered for --stage {stage} (init --mailbox) and trusted?",
