@@ -261,6 +261,9 @@ def init(ctx: click.Context, is_local: bool, mailbox: bool) -> None:
 def _check_mailbox_can_run(stage: str) -> None:
     """Exit with 1, before anything is written, if the mailbox cannot work here.
 
+    Checks the platform and the stage and, when Codex is installed, that the program's
+    absolute path can be found for the Codex hook.
+
     :param stage: The command's ``--stage``.
     """
     if sys.platform not in MAILBOX_PLATFORMS:
@@ -271,6 +274,12 @@ def _check_mailbox_can_run(stage: str) -> None:
     except ValueError as e:
         click.echo(f"Error: {e}.", err=True)
         sys.exit(1)
+    if hook_install.codex_installed():
+        try:
+            hook_install.hook_command(stage, absolute=True)
+        except FileNotFoundError as e:
+            click.echo(f"Error: {e}", err=True)
+            sys.exit(1)
 
 
 def _install_mailbox_hooks(stage: str) -> None:

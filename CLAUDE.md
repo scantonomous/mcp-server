@@ -169,7 +169,7 @@ scantonomous-mcp --stage dev serve
 scantonomous-mcp --stage dev status
 ```
 
-The `--stage` flag defaults to `dev`. Valid stages: `dev`, `beta`, `prod`.
+The `--stage` flag defaults to `prod`. Valid stages: `dev`, `beta`, `prod`.
 
 ## API Base URLs
 

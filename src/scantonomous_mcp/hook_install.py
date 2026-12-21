@@ -91,6 +91,15 @@ def hook_command(stage: str, *, absolute: bool) -> str:
     return f"{program} --stage {stage} {_HOOK_SUBCOMMAND}"
 
 
+def codex_installed() -> bool:
+    """Tell whether Codex is installed for this user (``~/.codex`` is a directory).
+
+    :returns: ``True`` if :func:`install_codex_hook` would write the Codex hook.
+    :rtype: bool
+    """
+    return _codex_hooks().parent.is_dir()
+
+
 def install_claude_hook(stage: str) -> Path:
     """Add the mailbox hook to Claude Code's user settings, replacing an earlier one.
 
@@ -117,9 +126,9 @@ def install_codex_hook(stage: str) -> Path | None:
     :raises FileNotFoundError: If ``scantonomous-mcp`` is not on ``PATH``.
     :raises SettingsFileError: If the file cannot be edited safely.
     """
-    path = _codex_hooks()
-    if not path.parent.is_dir():
+    if not codex_installed():
         return None
+    path = _codex_hooks()
     command = hook_command(stage, absolute=True)
     _install(path, command, make_parent=False)
     return path

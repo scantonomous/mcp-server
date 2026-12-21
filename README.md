@@ -209,7 +209,7 @@ scantonomous-mcp --stage <stage> mailbox-off     # Turn the security mailbox off
 scantonomous-mcp --stage <stage> mailbox-hook    # The prompt hook itself (run by the client)
 ```
 
-The `--stage` flag defaults to `dev`. Valid stages: `dev`, `beta`, `prod`.
+The `--stage` flag defaults to `prod`. Valid stages: `dev`, `beta`, `prod`.
 
 ## Development
 
@@ -230,7 +230,6 @@ uv run inv test          # pytest
 uv run inv build         # clean + lint + security + test (full CI gate)
 uv run inv clean         # remove caches and build artifacts
 uv run inv hook-check    # release check: claude and codex show a mailbox notice (needs both signed in)
-uv run inv publish --version=X.Y.Z  # bump version, build wheel, create GitHub Release
 ```
 
 ## License

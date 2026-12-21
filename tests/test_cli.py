@@ -892,7 +892,9 @@ def test_codex_hook_needs_the_program_on_the_path(
     result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
 
     assert result.exit_code == 1
-    assert "scantonomous-mcp" in result.output
+    assert "scantonomous-mcp is not on PATH" in result.output
+    assert not (client_home / ".claude.json").exists()
+    assert not (client_home / ".claude" / "settings.json").exists()
     assert not (client_home / ".codex" / "hooks.json").exists()
 
 
