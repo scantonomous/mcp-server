@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -17,7 +18,7 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from scantonomous_mcp import auth, cli, mailbox_cache
+from scantonomous_mcp import auth, cli, hook_install, mailbox_cache
 
 
 @pytest.fixture(autouse=True)
@@ -59,41 +60,12 @@ def test_require_client_id_exits_when_missing(
 
 
 def _on_path(name: str) -> str:
-    """Stand in for ``cli._program_on_path``: every program is found at a fixed absolute path."""
+    """Stand in for ``hook_install.program_on_path``: every program is found at a fixed absolute path."""
     return os.path.join(os.path.abspath(os.sep), "opt", "bin", name)
 
 
 def _must_not_run(*_args: object, **_kwargs: object) -> None:
     pytest.fail("subprocess.run was called")
-
-
-@pytest.mark.skipif(os.name == "nt", reason="the stand-in tool is a POSIX shell script")
-def test_program_on_path_skips_relative_entries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def make_tool(directory: Path, mode: int) -> Path:
-        directory.mkdir()
-        tool = directory / "tool"
-        tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-        tool.chmod(mode)
-        return tool
-
-    make_tool(tmp_path / "work", 0o755)
-    monkeypatch.chdir(tmp_path / "work")
-    without_tool = tmp_path / "without-tool"
-    without_tool.mkdir()
-    relative_entries = ["", ".", str(without_tool)]
-
-    monkeypatch.setenv("PATH", os.pathsep.join(relative_entries))
-    assert cli._program_on_path("tool") is None
-
-    found = make_tool(tmp_path / "found", 0o755)
-    monkeypatch.setenv("PATH", os.pathsep.join([*relative_entries, str(found.parent)]))
-    assert cli._program_on_path("tool") == str(found)
-
-    not_executable = make_tool(tmp_path / "not-executable", 0o600)
-    monkeypatch.setenv("PATH", os.pathsep.join([str(not_executable.parent), str(found.parent)]))
-    assert cli._program_on_path("tool") == str(found)
 
 
 def test_kill_stale_servers_runs_pgrep_by_absolute_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -103,7 +75,7 @@ def test_kill_stale_servers_runs_pgrep_by_absolute_path(monkeypatch: pytest.Monk
         calls.append(args)
         return SimpleNamespace(stdout="")
 
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", record)
 
     assert cli._kill_stale_servers() == 0
@@ -115,7 +87,7 @@ def test_kill_stale_servers_runs_pgrep_by_absolute_path(monkeypatch: pytest.Monk
 def test_kill_stale_servers_returns_zero_when_pgrep_is_not_on_the_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cli, "_program_on_path", lambda _name: None)
+    monkeypatch.setattr(hook_install, "program_on_path", lambda _name: None)
     monkeypatch.setattr(cli.subprocess, "run", _must_not_run)
 
     assert cli._kill_stale_servers() == 0
@@ -123,7 +95,7 @@ def test_kill_stale_servers_returns_zero_when_pgrep_is_not_on_the_path(
 
 def test_kill_stale_servers_counts_killed_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli.os, "getpid", lambda: 100)
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(
         cli.subprocess,
         "run",
@@ -150,7 +122,7 @@ def test_kill_stale_servers_returns_zero_when_pgrep_is_missing(
     def missing_pgrep(*_args, **_kwargs) -> None:
         raise FileNotFoundError("pgrep missing")
 
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", missing_pgrep)
 
     assert cli._kill_stale_servers() == 0
@@ -163,7 +135,7 @@ def _pgrep_cannot_be_run(*_args: object, **_kwargs: object) -> None:
 def test_kill_stale_servers_returns_zero_when_pgrep_cannot_be_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _pgrep_cannot_be_run)
 
     assert cli._kill_stale_servers() == 0
@@ -404,7 +376,7 @@ def _hook_input(session_id: object = "session-1", cwd: object = "/work/web") -> 
 
 def test_origin_remote_runs_git_by_absolute_path(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict[str, object]] = []
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     assert cli._origin_remote("/work/web") == "git@github.com:Acme/Web.git"
@@ -418,7 +390,7 @@ def test_origin_remote_runs_git_by_absolute_path(monkeypatch: pytest.MonkeyPatch
 def test_origin_remote_is_none_when_git_is_not_on_the_path(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(cli, "_program_on_path", lambda _name: None)
+    monkeypatch.setattr(hook_install, "program_on_path", lambda _name: None)
     monkeypatch.setattr(cli.subprocess, "run", _must_not_run)
 
     assert cli._origin_remote("/work/web") is None
@@ -428,7 +400,7 @@ def test_hook_prints_for_its_repository_only(monkeypatch: pytest.MonkeyPatch) ->
     runner = CliRunner()
     _write_fresh_cache("dev", (1, REPOSITORY), (2, "github.com/acme/api"))
     calls: list[dict[str, object]] = []
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     first = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
@@ -457,7 +429,7 @@ def test_hook_falls_back_to_unknown_session_and_working_directory(
     runner = CliRunner()
     _write_fresh_cache("dev", (1, REPOSITORY))
     calls: list[dict[str, object]] = []
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("https://github.com/acme/web", calls))
     monkeypatch.chdir(tmp_path)
 
@@ -482,7 +454,7 @@ def test_hook_falls_back_to_unknown_session_and_working_directory(
 def test_hook_is_silent_on_trouble(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     calls: list[dict[str, object]] = []
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     def invoke(stdin: str, *args: str) -> None:
@@ -525,7 +497,7 @@ def test_hook_is_silent_on_trouble(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_hook_is_silent_without_a_home_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     calls: list[dict[str, object]] = []
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     def no_home() -> Path:
@@ -557,7 +529,7 @@ def test_hook_gives_up_after_its_time_limit(monkeypatch: pytest.MonkeyPatch) -> 
 
     monkeypatch.setattr(cli, "HOOK_TIME_LIMIT_SECONDS", 0.05)
     monkeypatch.setattr(cli.os, "_exit", record_exit)
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", slow_git)
 
     result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-hook"], input=_hook_input())
@@ -573,7 +545,7 @@ def test_hook_is_silent_when_its_time_limit_cannot_be_started(
     runner = CliRunner()
     _write_fresh_cache("dev", (1, REPOSITORY))
     calls: list[dict[str, object]] = []
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _fake_git("git@github.com:Acme/Web.git", calls))
 
     def cannot_start(_timer: threading.Timer) -> None:
@@ -736,7 +708,7 @@ def test_logout_clears_the_cache_when_pgrep_cannot_be_run(
 
     monkeypatch.setattr(auth, "AuthManager", DummyManager)
     monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
-    monkeypatch.setattr(cli, "_program_on_path", _on_path)
+    monkeypatch.setattr(hook_install, "program_on_path", _on_path)
     monkeypatch.setattr(cli.subprocess, "run", _pgrep_cannot_be_run)
     _write_fresh_cache("dev", (1, REPOSITORY))
     _write_fresh_cache("prod", (1, REPOSITORY))
@@ -813,3 +785,263 @@ def test_hook_loads_no_credential_code(mailbox_home: Path, tmp_path: Path) -> No
     modules = set(json.loads(modules_line))
     assert "scantonomous_mcp.cli" in modules
     assert not {"keyring", "httpx", "scantonomous_mcp.auth"} & modules
+
+
+MAILBOX_HOOK = "scantonomous-mcp --stage dev mailbox-hook"
+CODEX_SERVER_LINE = 'register the Scantonomous server in Codex too; see "Codex" in the README'
+RESTART_LINE = "Restart open Claude Code and Codex sessions to stop their notices."
+
+
+@pytest.fixture
+def client_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home directory for the clients' files, with a stand-in ``scantonomous-mcp``.
+
+    Every home path ``init`` and ``hook_install`` use points inside it, so no test reads
+    or writes the real ``~/.claude.json``, ``~/.claude`` or ``~/.codex``.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    program = tmp_path / "bin" / "scantonomous-mcp"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setattr(hook_install, "_home", lambda: home)
+    monkeypatch.setattr(cli.os.path, "expanduser", lambda path: str(home / path.removeprefix("~/")))
+    monkeypatch.setenv("PATH", str(program.parent))
+    monkeypatch.setattr(cli, "_kill_stale_servers", lambda: 0)
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
+    return home
+
+
+def _hook_commands(path: Path) -> list[str]:
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    return [
+        hook["command"]
+        for group in settings.get("hooks", {}).get("UserPromptSubmit", [])
+        for hook in group["hooks"]
+    ]
+
+
+def test_codex_hook_uses_an_absolute_path(client_home: Path, tmp_path: Path) -> None:
+    runner = CliRunner()
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 0, result.output
+    assert _hook_commands(client_home / ".claude" / "settings.json") == [MAILBOX_HOOK]
+    assert not (client_home / ".codex").exists()
+    assert CODEX_SERVER_LINE not in result.output
+    assert "Notices start at the second prompt of a session." in result.output
+
+    (client_home / ".codex").mkdir()
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 0, result.output
+    codex_hooks = client_home / ".codex" / "hooks.json"
+    resolved = str((tmp_path / "bin" / "scantonomous-mcp").resolve())
+    assert _hook_commands(codex_hooks) == [f"{shlex.quote(resolved)} --stage dev mailbox-hook"]
+    assert f"Mailbox hook written to {codex_hooks}" in result.output
+    assert CODEX_SERVER_LINE in result.output
+    assert "In Codex, trust the folder when it asks," in result.output
+    assert "then open /hooks and trust the Scantonomous mailbox hook" in result.output
+    assert "(the one running scantonomous-mcp ... mailbox-hook)." in result.output
+    assert "Trust all" not in result.output
+    assert json.loads((client_home / ".claude.json").read_text(encoding="utf-8")) == {
+        "mcpServers": {
+            "scantonomous": {"command": "scantonomous-mcp", "args": ["--stage", "dev", "serve"]}
+        }
+    }
+
+
+def test_codex_hook_needs_the_program_on_the_path(
+    client_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (client_home / ".codex").mkdir()
+    empty = client_home.parent / "empty"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 1
+    assert "scantonomous-mcp is not on PATH" in result.output
+    assert not (client_home / ".claude.json").exists()
+    assert not (client_home / ".claude" / "settings.json").exists()
+    assert not (client_home / ".codex" / "hooks.json").exists()
+
+
+def test_malformed_settings_are_not_overwritten(client_home: Path) -> None:
+    settings = client_home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(b"{")
+    runner = CliRunner()
+
+    for args in (["--stage", "dev", "init", "--mailbox"], ["--stage", "dev", "mailbox-off"]):
+        result = runner.invoke(cli.main, args)
+
+        assert result.exit_code == 1, result.output
+        assert str(settings) in result.output
+        assert settings.read_bytes() == b"{"
+
+
+def test_off_removes_everything(client_home: Path) -> None:
+    runner = CliRunner()
+    (client_home / ".codex").mkdir()
+    result = runner.invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+    assert result.exit_code == 0, result.output
+    claude_settings = client_home / ".claude" / "settings.json"
+    codex_hooks = client_home / ".codex" / "hooks.json"
+    for path in (claude_settings, codex_hooks):
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        settings["hooks"]["UserPromptSubmit"].insert(
+            0, {"hooks": [{"type": "command", "command": "other-hook"}]}
+        )
+        settings["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "on-stop"}]}]
+        path.write_text(json.dumps(settings), encoding="utf-8")
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    _write_fresh_cache("beta", (2, REPOSITORY))
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-off"])
+
+    assert result.exit_code == 0, result.output
+    for path in (claude_settings, codex_hooks):
+        assert json.loads(path.read_text(encoding="utf-8")) == {
+            "hooks": {
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other-hook"}]}],
+                "Stop": [{"hooks": [{"type": "command", "command": "on-stop"}]}],
+            }
+        }
+        assert f"Removed the mailbox hook from {path}" in result.output
+    assert RESTART_LINE in result.output
+    assert not mailbox_cache.mailbox_dir("dev").exists()
+    assert mailbox_cache.mailbox_dir("beta").exists()
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-off"])
+
+    assert result.exit_code == 0, result.output
+    assert "Removed the mailbox hook" not in result.output
+    assert RESTART_LINE not in result.output
+
+
+def test_off_without_any_client_file(client_home: Path) -> None:
+    _write_fresh_cache("dev", (1, REPOSITORY))
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "mailbox-off"])
+
+    assert result.exit_code == 0, result.output
+    assert not mailbox_cache.mailbox_dir("dev").exists()
+    assert list(client_home.iterdir()) == []
+    assert RESTART_LINE not in result.output
+
+
+def test_off_keeps_a_malformed_file_and_cleans_the_other(client_home: Path) -> None:
+    claude_settings = client_home / ".claude" / "settings.json"
+    claude_settings.parent.mkdir()
+    claude_settings.write_bytes(b"{")
+    codex_hooks = client_home / ".codex" / "hooks.json"
+    codex_hooks.parent.mkdir()
+    codex_hooks.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "UserPromptSubmit": [
+                        {"hooks": [{"type": "command", "command": f"/x/{MAILBOX_HOOK}"}]}
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_fresh_cache("dev", (1, REPOSITORY))
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "mailbox-off"])
+
+    assert result.exit_code == 1, result.output
+    assert str(claude_settings) in result.output
+    assert claude_settings.read_bytes() == b"{"
+    assert json.loads(codex_hooks.read_text(encoding="utf-8")) == {
+        "hooks": {"UserPromptSubmit": []}
+    }
+    assert not mailbox_cache.mailbox_dir("dev").exists()
+
+
+def test_off_checks_the_stage_before_changing_anything(client_home: Path) -> None:
+    runner = CliRunner()
+    (client_home / ".codex").mkdir()
+    result = runner.invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+    assert result.exit_code == 0, result.output
+    files = (client_home / ".claude" / "settings.json", client_home / ".codex" / "hooks.json")
+    before = [path.read_bytes() for path in files]
+
+    result = runner.invoke(cli.main, ["--stage", "nope", "mailbox-off"])
+
+    assert result.exit_code == 1, result.output
+    assert "not 'nope'" in result.output
+    assert "Removed the mailbox hook" not in result.output
+    assert [path.read_bytes() for path in files] == before
+
+
+def test_init_without_the_flag_is_unchanged(client_home: Path) -> None:
+    (client_home / ".codex").mkdir()
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init"])
+
+    assert result.exit_code == 0, result.output
+    assert (client_home / ".claude.json").exists()
+    assert not (client_home / ".claude").exists()
+    assert list((client_home / ".codex").iterdir()) == []
+    assert "mailbox" not in result.output.lower()
+
+
+def test_mailbox_needs_macos_or_linux(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (client_home / ".codex").mkdir()
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 1
+    assert "macOS and Linux only" in result.output
+    assert not (client_home / ".claude.json").exists()
+    assert not (client_home / ".claude").exists()
+    assert list((client_home / ".codex").iterdir()) == []
+
+
+def test_mailbox_needs_a_known_stage(client_home: Path) -> None:
+    result = CliRunner().invoke(cli.main, ["--stage", "nope", "init", "--mailbox"])
+
+    assert result.exit_code == 1
+    assert "nope" in result.output
+    assert list(client_home.iterdir()) == []
+
+
+def test_init_mailbox_checks_the_claude_settings_before_writing(
+    client_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = client_home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(b"{")
+    stops: list[str] = []
+    monkeypatch.setattr(cli, "_kill_stale_servers", lambda: stops.append("kill") or 0)
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 1, result.output
+    assert str(settings) in result.output
+    assert settings.read_bytes() == b"{"
+    assert not (client_home / ".claude.json").exists()
+    assert stops == []
+
+
+def test_init_mailbox_checks_the_codex_hooks_before_writing(client_home: Path) -> None:
+    codex_hooks = client_home / ".codex" / "hooks.json"
+    codex_hooks.parent.mkdir()
+    codex_hooks.write_bytes(b"{")
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 1, result.output
+    assert str(codex_hooks) in result.output
+    assert codex_hooks.read_bytes() == b"{"
+    assert not (client_home / ".claude" / "settings.json").exists()
+    assert not (client_home / ".claude.json").exists()
