@@ -149,6 +149,40 @@ def test_remove_hooks_keeps_a_group_with_other_hooks(home: Path) -> None:
     assert hook_install.remove_hooks() == []
 
 
+def test_only_our_own_hook_is_replaced_or_removed(home: Path) -> None:
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    user_group = {"hooks": [{"type": "command", "command": "~/bin/gmail-mailbox-hook.sh"}]}
+    absolute = f"{shlex.quote('/opt/my tools/scantonomous-mcp')} --stage prod mailbox-hook"
+    settings.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "UserPromptSubmit": [
+                        user_group,
+                        _mailbox_entry("scantonomous-mcp --stage dev mailbox-hook"),
+                        _mailbox_entry(absolute),
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    hook_install.install_claude_hook("beta")
+
+    assert json.loads(settings.read_text(encoding="utf-8"))["hooks"]["UserPromptSubmit"] == [
+        user_group,
+        _mailbox_entry("scantonomous-mcp --stage beta mailbox-hook"),
+    ]
+
+    assert hook_install.remove_hooks() == [settings]
+    assert json.loads(settings.read_text(encoding="utf-8")) == {
+        "hooks": {"UserPromptSubmit": [user_group]}
+    }
+    assert hook_install.remove_hooks() == []
+
+
 @pytest.mark.parametrize(
     "content",
     [

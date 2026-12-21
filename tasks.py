@@ -217,11 +217,13 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
     ``claude`` and ``codex`` are signed in. Writes a one-item cache under a temporary
     ``SCANTONOMOUS_MAILBOX_HOME``, for a scratch git repository it creates there, then runs
     ``claude -p`` and ``codex exec`` with an unrelated prompt in that repository. Passes
-    when each client's output names the item id.
+    when, after each client's run, the hook has left its ``told/`` marker for the item:
+    the hook creates it exactly when it prints the item, so the check does not depend on
+    what the model says. The markers are deleted between the two clients.
 
     :param ctx: Invoke context.
     :param stage: The stage the hook was registered for.
-    :raises Exit: If a client is not on ``PATH``, fails, or does not name the item.
+    :raises Exit: If a client is not on ``PATH``, fails, or its hook did not print the item.
     """
     from scantonomous_mcp import mailbox_cache
 
@@ -248,6 +250,7 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
             mailbox_cache.write_cache(
                 stage, mailbox_cache.Cache(etag=None, fetched_at=time.time(), items=(item,))
             )
+            told = mailbox_cache.mailbox_dir(stage) / "told"
         prompt = shlex.quote(HOOK_CHECK_PROMPT)
         for client, command in (
             ("claude", f"claude -p {prompt} --output-format json"),
@@ -255,6 +258,7 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
         ):
             if shutil.which(client) is None:
                 raise Exit(f"hook-check: {client} is not on PATH", code=1)
+            shutil.rmtree(told, ignore_errors=True)
             with ctx.cd(scratch):
                 result = ctx.run(
                     command,
@@ -266,10 +270,11 @@ def hook_check(ctx: Context, stage: str = "prod") -> None:
                 )
             if result is None or not result.ok:
                 raise Exit(f"hook-check: {client} failed", code=1)
-            if item_id not in result.stdout + result.stderr:
+            told_names = [path.name for path in told.iterdir()] if told.is_dir() else []
+            if not any(item_id in name for name in told_names):
                 raise Exit(
-                    f"hook-check: {client} did not name the mailbox item; is the hook"
-                    f" registered for --stage {stage} (init --mailbox) and trusted?",
+                    f"hook-check: {client}'s hook did not print the mailbox item; is the"
+                    f" hook registered for --stage {stage} (init --mailbox) and trusted?",
                     code=1,
                 )
             print(f"  {client}: the mailbox notice arrived")

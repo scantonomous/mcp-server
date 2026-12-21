@@ -100,6 +100,19 @@ def codex_installed() -> bool:
     return _codex_hooks().parent.is_dir()
 
 
+def check_files() -> None:
+    """Check, writing nothing, that the files ``init --mailbox`` edits can be edited.
+
+    Loads Claude Code's settings and, when Codex is installed, Codex's hooks file, with
+    the same checks an install makes. A missing file passes.
+
+    :raises SettingsFileError: If a file cannot be read or edited safely.
+    """
+    _load(_claude_settings())
+    if codex_installed():
+        _load(_codex_hooks())
+
+
 def install_claude_hook(stage: str) -> Path:
     """Add the mailbox hook to Claude Code's user settings, replacing an earlier one.
 
@@ -232,7 +245,7 @@ def _load(path: Path) -> dict[str, Any] | None:
 
 
 def _without_mailbox_hooks(groups: list[object]) -> tuple[list[object], bool]:
-    """Drop every hook whose command names ``mailbox-hook``, and groups it leaves empty.
+    """Drop every hook that runs our hook command, and the groups that leaves empty.
 
     Groups that are not shaped as ``{"hooks": [...]}`` are kept as they are.
 
@@ -256,11 +269,24 @@ def _without_mailbox_hooks(groups: list[object]) -> tuple[list[object], bool]:
 
 
 def _is_mailbox_hook(hook: object) -> bool:
-    """Tell whether *hook* is a handler whose command names ``mailbox-hook``."""
+    """Tell whether *hook* is a handler running our command, as :func:`hook_command` writes it.
+
+    The command's first word must be a program named ``scantonomous-mcp`` (by name or by
+    path) and its last word ``mailbox-hook``, so a user's own hook whose command merely
+    contains that text is never touched.
+    """
     if not isinstance(hook, dict):
         return False
     command = hook.get("command")
-    return isinstance(command, str) and _HOOK_SUBCOMMAND in command
+    if not isinstance(command, str):
+        return False
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return False
+    return (
+        len(words) >= 2 and os.path.basename(words[0]) == _PROGRAM and words[-1] == _HOOK_SUBCOMMAND
+    )
 
 
 def _write(path: Path, settings: dict[str, Any], *, make_parent: bool) -> None:

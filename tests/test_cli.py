@@ -817,6 +817,7 @@ def test_hook_loads_no_credential_code(mailbox_home: Path, tmp_path: Path) -> No
 
 MAILBOX_HOOK = "scantonomous-mcp --stage dev mailbox-hook"
 CODEX_SERVER_LINE = 'register the Scantonomous server in Codex too; see "Codex" in the README'
+RESTART_LINE = "Restart open Claude Code and Codex sessions to stop their notices."
 
 
 @pytest.fixture
@@ -940,6 +941,7 @@ def test_off_removes_everything(client_home: Path) -> None:
             }
         }
         assert f"Removed the mailbox hook from {path}" in result.output
+    assert RESTART_LINE in result.output
     assert not mailbox_cache.mailbox_dir("dev").exists()
     assert mailbox_cache.mailbox_dir("beta").exists()
 
@@ -947,6 +949,7 @@ def test_off_removes_everything(client_home: Path) -> None:
 
     assert result.exit_code == 0, result.output
     assert "Removed the mailbox hook" not in result.output
+    assert RESTART_LINE not in result.output
 
 
 def test_off_without_any_client_file(client_home: Path) -> None:
@@ -957,6 +960,7 @@ def test_off_without_any_client_file(client_home: Path) -> None:
     assert result.exit_code == 0, result.output
     assert not mailbox_cache.mailbox_dir("dev").exists()
     assert list(client_home.iterdir()) == []
+    assert RESTART_LINE not in result.output
 
 
 def test_off_keeps_a_malformed_file_and_cleans_the_other(client_home: Path) -> None:
@@ -1021,3 +1025,35 @@ def test_mailbox_needs_a_known_stage(client_home: Path) -> None:
     assert result.exit_code == 1
     assert "nope" in result.output
     assert list(client_home.iterdir()) == []
+
+
+def test_init_mailbox_checks_the_claude_settings_before_writing(
+    client_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = client_home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(b"{")
+    stops: list[str] = []
+    monkeypatch.setattr(cli, "_kill_stale_servers", lambda: stops.append("kill") or 0)
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 1, result.output
+    assert str(settings) in result.output
+    assert settings.read_bytes() == b"{"
+    assert not (client_home / ".claude.json").exists()
+    assert stops == []
+
+
+def test_init_mailbox_checks_the_codex_hooks_before_writing(client_home: Path) -> None:
+    codex_hooks = client_home / ".codex" / "hooks.json"
+    codex_hooks.parent.mkdir()
+    codex_hooks.write_bytes(b"{")
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 1, result.output
+    assert str(codex_hooks) in result.output
+    assert codex_hooks.read_bytes() == b"{"
+    assert not (client_home / ".claude" / "settings.json").exists()
+    assert not (client_home / ".claude.json").exists()

@@ -133,9 +133,12 @@ scantonomous-mcp --stage dev mailbox-off
 ```
 
 This removes the mailbox hook from `~/.claude/settings.json` and `~/.codex/hooks.json`
-and deletes the stage's mailbox cache (`~/.scantonomous/mailbox/<stage>`). A file that is
-not valid JSON, or whose hooks are not in the expected shape, is never rewritten: both
-commands name it and exit 1.
+and deletes the stage's mailbox cache (`~/.scantonomous/mailbox/<stage>`). Claude Code
+and Codex load hooks when a session starts, so restart open sessions to stop their
+notices. Only the hook these commands wrote is touched, never another hook whose command
+merely mentions `mailbox-hook`. A file that is not valid JSON, or whose hooks are not in
+the expected shape, is never rewritten: both commands name it and exit 1, and
+`init --mailbox` checks this before it writes anything.
 
 ## Uninstall
 
@@ -229,7 +232,7 @@ uv run inv security      # pinstack + bandit + pip-audit + detect-secrets
 uv run inv test          # pytest
 uv run inv build         # clean + lint + security + test (full CI gate)
 uv run inv clean         # remove caches and build artifacts
-uv run inv hook-check    # release check: claude and codex show a mailbox notice (needs both signed in)
+uv run inv hook-check    # release check: claude's and codex's hooks print a mailbox notice (needs both signed in)
 ```
 
 ## License

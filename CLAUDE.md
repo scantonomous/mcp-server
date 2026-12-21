@@ -188,8 +188,9 @@ uv run inv release --version=X.Y.Z
 This creates a `release/vX.Y.Z` branch, bumps the version in `pyproject.toml` and
 `__init__.py`, syncs `uv.lock`, commits, pushes, and opens a PR. Runs the full build
 gate first, then `uv run inv hook-check` (on the releaser's machine, with
-`init --mailbox` run for prod and `claude` and `codex` signed in: both must show a
-one-item mailbox notice for a scratch repository).
+`init --mailbox` run for prod and `claude` and `codex` signed in: in a scratch
+repository, each client's hook must print a one-item mailbox notice, which the check
+sees from the marker the hook leaves, not from the model's reply).
 
 By hand, before releasing: in an interactive Claude Code session and an interactive
 Codex session, in a repository with a mailbox item, check that the notice appears by the
