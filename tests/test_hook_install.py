@@ -63,6 +63,25 @@ def test_hook_command_shapes(program: Path, monkeypatch: pytest.MonkeyPatch) -> 
         hook_install.hook_command("nope", absolute=False)
 
 
+def test_absolute_command_names_the_target_of_a_link(
+    program: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    links = tmp_path / "links"
+    links.mkdir()
+    link = links / "scantonomous-mcp"
+    link.symlink_to(program)
+    monkeypatch.setattr(
+        hook_install.shutil,
+        "which",
+        lambda name: str(link) if name == "scantonomous-mcp" else None,
+    )
+
+    command = hook_install.hook_command("dev", absolute=True)
+
+    assert command == f"{shlex.quote(str(program.resolve()))} --stage dev mailbox-hook"
+    assert not command.startswith(shlex.quote(str(link)))
+
+
 def test_claude_hook_is_added_once(home: Path) -> None:
     settings = home / ".claude" / "settings.json"
     settings.parent.mkdir()
