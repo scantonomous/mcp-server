@@ -1,0 +1,159 @@
+"""Tests for registering the mailbox prompt hook with Claude Code and Codex."""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import stat
+from pathlib import Path
+
+import pytest
+
+from scantonomous_mcp import hook_install, mailbox_cache
+
+
+@pytest.fixture(autouse=True)
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep every home path of these tests inside the test's temporary directory."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(hook_install, "_home", lambda: home)
+    monkeypatch.setattr(os.path, "expanduser", lambda path: str(home / path.removeprefix("~/")))
+    monkeypatch.setenv(mailbox_cache.MAILBOX_HOME_ENV, str(tmp_path / "mailbox-home"))
+    return home
+
+
+@pytest.fixture
+def program(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A stand-in ``scantonomous-mcp`` that ``shutil.which`` finds, in a path with a space."""
+    directory = tmp_path / "tool bin"
+    directory.mkdir()
+    executable = directory / "scantonomous-mcp"
+    executable.write_text("#!/bin/sh\n", encoding="utf-8")
+    executable.chmod(0o755)
+    monkeypatch.setattr(
+        hook_install.shutil,
+        "which",
+        lambda name: str(executable) if name == "scantonomous-mcp" else None,
+    )
+    return executable
+
+
+def _mailbox_entry(command: str) -> dict[str, object]:
+    return {"hooks": [{"type": "command", "command": command, "timeout": 5}]}
+
+
+def test_hook_command_shapes(program: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert (
+        hook_install.hook_command("dev", absolute=False)
+        == "scantonomous-mcp --stage dev mailbox-hook"
+    )
+
+    absolute = hook_install.hook_command("beta", absolute=True)
+    quoted = shlex.quote(str(program.resolve()))
+    assert quoted.startswith("'")  # the stand-in's path has a space
+    assert absolute == f"{quoted} --stage beta mailbox-hook"
+
+    monkeypatch.setattr(hook_install.shutil, "which", lambda _name: None)
+    with pytest.raises(FileNotFoundError, match="scantonomous-mcp"):
+        hook_install.hook_command("dev", absolute=True)
+
+    with pytest.raises(ValueError, match="nope"):
+        hook_install.hook_command("nope", absolute=False)
+
+
+def test_claude_hook_is_added_once(home: Path) -> None:
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    other_group = {"hooks": [{"type": "command", "command": "other-hook"}]}
+    pre_tool = [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}]
+    original = {
+        "model": "opus",
+        "permissions": {"allow": ["Bash(ls)"]},
+        "hooks": {"PreToolUse": pre_tool, "UserPromptSubmit": [other_group]},
+    }
+    settings.write_text(json.dumps(original), encoding="utf-8")
+    settings.chmod(0o644)
+
+    assert hook_install.install_claude_hook("dev") == settings
+    assert hook_install.install_claude_hook("beta") == settings
+
+    written = json.loads(settings.read_text(encoding="utf-8"))
+    assert written == {
+        "model": "opus",
+        "permissions": {"allow": ["Bash(ls)"]},
+        "hooks": {
+            "PreToolUse": pre_tool,
+            "UserPromptSubmit": [
+                other_group,
+                _mailbox_entry("scantonomous-mcp --stage beta mailbox-hook"),
+            ],
+        },
+    }
+    assert stat.S_IMODE(settings.stat().st_mode) == 0o644
+    assert [p.name for p in settings.parent.iterdir()] == ["settings.json"]
+
+
+def test_claude_hook_creates_a_private_settings_file(home: Path) -> None:
+    settings = hook_install.install_claude_hook("prod")
+
+    assert settings == home / ".claude" / "settings.json"
+    assert json.loads(settings.read_text(encoding="utf-8")) == {
+        "hooks": {
+            "UserPromptSubmit": [_mailbox_entry("scantonomous-mcp --stage prod mailbox-hook")]
+        }
+    }
+    assert stat.S_IMODE(settings.stat().st_mode) == 0o600
+
+
+def test_codex_hook_is_skipped_without_a_codex_directory(home: Path, program: Path) -> None:
+    assert hook_install.install_codex_hook("dev") is None
+    assert not (home / ".codex").exists()
+
+
+def test_remove_hooks_keeps_a_group_with_other_hooks(home: Path) -> None:
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    shared = {
+        "hooks": [
+            {"type": "command", "command": "other-hook"},
+            {"type": "command", "command": "scantonomous-mcp --stage dev mailbox-hook"},
+        ]
+    }
+    settings.write_text(json.dumps({"hooks": {"UserPromptSubmit": [shared]}}), encoding="utf-8")
+
+    assert hook_install.remove_hooks() == [settings]
+    assert json.loads(settings.read_text(encoding="utf-8")) == {
+        "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other-hook"}]}]}
+    }
+    assert hook_install.remove_hooks() == []
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{",
+        "[]",
+        '{"hooks": []}',
+        '{"hooks": null}',
+        '{"hooks": {"UserPromptSubmit": {}}}',
+    ],
+)
+def test_unsafe_settings_are_left_alone(home: Path, content: str) -> None:
+    settings = home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(content.encode())
+
+    with pytest.raises(hook_install.SettingsFileError) as raised:
+        hook_install.install_claude_hook("dev")
+    assert raised.value.path == settings
+    assert str(settings) in str(raised.value)
+
+    with pytest.raises(hook_install.HooksNotRemovedError) as not_removed:
+        hook_install.remove_hooks()
+    assert [error.path for error in not_removed.value.errors] == [settings]
+    assert not_removed.value.removed == []
+
+    assert settings.read_bytes() == content.encode()
+    assert [p.name for p in settings.parent.iterdir()] == ["settings.json"]

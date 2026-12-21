@@ -17,7 +17,7 @@ import click
 import pytest
 from click.testing import CliRunner
 
-from scantonomous_mcp import auth, cli, mailbox_cache
+from scantonomous_mcp import auth, cli, hook_install, mailbox_cache
 
 
 @pytest.fixture(autouse=True)
@@ -813,3 +813,209 @@ def test_hook_loads_no_credential_code(mailbox_home: Path, tmp_path: Path) -> No
     modules = set(json.loads(modules_line))
     assert "scantonomous_mcp.cli" in modules
     assert not {"keyring", "httpx", "scantonomous_mcp.auth"} & modules
+
+
+MAILBOX_HOOK = "scantonomous-mcp --stage dev mailbox-hook"
+CODEX_SERVER_LINE = 'register the Scantonomous server in Codex too; see "Codex" in the README'
+
+
+@pytest.fixture
+def client_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A home directory for the clients' files, with a stand-in ``scantonomous-mcp``.
+
+    Every home path ``init`` and ``hook_install`` use points inside it, so no test reads
+    or writes the real ``~/.claude.json``, ``~/.claude`` or ``~/.codex``.
+    """
+    home = tmp_path / "home"
+    home.mkdir()
+    program = tmp_path / "bin" / "scantonomous-mcp"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setattr(hook_install, "_home", lambda: home)
+    monkeypatch.setattr(cli.os.path, "expanduser", lambda path: str(home / path.removeprefix("~/")))
+    monkeypatch.setattr(
+        hook_install.shutil,
+        "which",
+        lambda name: str(program) if name == "scantonomous-mcp" else None,
+    )
+    monkeypatch.setattr(cli, "_kill_stale_servers", lambda: 0)
+    monkeypatch.setattr(auth, "get_default_client_id", lambda stage: f"{stage}-client")
+    return home
+
+
+def _hook_commands(path: Path) -> list[str]:
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    return [
+        hook["command"]
+        for group in settings.get("hooks", {}).get("UserPromptSubmit", [])
+        for hook in group["hooks"]
+    ]
+
+
+def test_codex_hook_uses_an_absolute_path(client_home: Path, tmp_path: Path) -> None:
+    runner = CliRunner()
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 0, result.output
+    assert _hook_commands(client_home / ".claude" / "settings.json") == [MAILBOX_HOOK]
+    assert not (client_home / ".codex").exists()
+    assert CODEX_SERVER_LINE not in result.output
+    assert "Notices start at the second prompt of a session." in result.output
+
+    (client_home / ".codex").mkdir()
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 0, result.output
+    codex_hooks = client_home / ".codex" / "hooks.json"
+    resolved = str((tmp_path / "bin" / "scantonomous-mcp").resolve())
+    assert _hook_commands(codex_hooks) == [f"{resolved} --stage dev mailbox-hook"]
+    assert f"Mailbox hook written to {codex_hooks}" in result.output
+    assert CODEX_SERVER_LINE in result.output
+    assert 'choose "Trust all and continue" for the hook once' in result.output
+    assert "trust the folder" in result.output
+    assert json.loads((client_home / ".claude.json").read_text(encoding="utf-8")) == {
+        "mcpServers": {
+            "scantonomous": {"command": "scantonomous-mcp", "args": ["--stage", "dev", "serve"]}
+        }
+    }
+
+
+def test_codex_hook_needs_the_program_on_the_path(
+    client_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (client_home / ".codex").mkdir()
+    monkeypatch.setattr(hook_install.shutil, "which", lambda _name: None)
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 1
+    assert "scantonomous-mcp" in result.output
+    assert not (client_home / ".codex" / "hooks.json").exists()
+
+
+def test_malformed_settings_are_not_overwritten(client_home: Path) -> None:
+    settings = client_home / ".claude" / "settings.json"
+    settings.parent.mkdir()
+    settings.write_bytes(b"{")
+    runner = CliRunner()
+
+    for args in (["--stage", "dev", "init", "--mailbox"], ["--stage", "dev", "mailbox-off"]):
+        result = runner.invoke(cli.main, args)
+
+        assert result.exit_code == 1, result.output
+        assert str(settings) in result.output
+        assert settings.read_bytes() == b"{"
+
+
+def test_off_removes_everything(client_home: Path) -> None:
+    runner = CliRunner()
+    (client_home / ".codex").mkdir()
+    result = runner.invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+    assert result.exit_code == 0, result.output
+    claude_settings = client_home / ".claude" / "settings.json"
+    codex_hooks = client_home / ".codex" / "hooks.json"
+    for path in (claude_settings, codex_hooks):
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        settings["hooks"]["UserPromptSubmit"].insert(
+            0, {"hooks": [{"type": "command", "command": "other-hook"}]}
+        )
+        settings["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": "on-stop"}]}]
+        path.write_text(json.dumps(settings), encoding="utf-8")
+    _write_fresh_cache("dev", (1, REPOSITORY))
+    _write_fresh_cache("beta", (2, REPOSITORY))
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-off"])
+
+    assert result.exit_code == 0, result.output
+    for path in (claude_settings, codex_hooks):
+        assert json.loads(path.read_text(encoding="utf-8")) == {
+            "hooks": {
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "other-hook"}]}],
+                "Stop": [{"hooks": [{"type": "command", "command": "on-stop"}]}],
+            }
+        }
+        assert f"Removed the mailbox hook from {path}" in result.output
+    assert not mailbox_cache.mailbox_dir("dev").exists()
+    assert mailbox_cache.mailbox_dir("beta").exists()
+
+    result = runner.invoke(cli.main, ["--stage", "dev", "mailbox-off"])
+
+    assert result.exit_code == 0, result.output
+    assert "Removed the mailbox hook" not in result.output
+
+
+def test_off_without_any_client_file(client_home: Path) -> None:
+    _write_fresh_cache("dev", (1, REPOSITORY))
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "mailbox-off"])
+
+    assert result.exit_code == 0, result.output
+    assert not mailbox_cache.mailbox_dir("dev").exists()
+    assert list(client_home.iterdir()) == []
+
+
+def test_off_keeps_a_malformed_file_and_cleans_the_other(client_home: Path) -> None:
+    claude_settings = client_home / ".claude" / "settings.json"
+    claude_settings.parent.mkdir()
+    claude_settings.write_bytes(b"{")
+    codex_hooks = client_home / ".codex" / "hooks.json"
+    codex_hooks.parent.mkdir()
+    codex_hooks.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "UserPromptSubmit": [
+                        {"hooks": [{"type": "command", "command": f"/x/{MAILBOX_HOOK}"}]}
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    _write_fresh_cache("dev", (1, REPOSITORY))
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "mailbox-off"])
+
+    assert result.exit_code == 1, result.output
+    assert str(claude_settings) in result.output
+    assert claude_settings.read_bytes() == b"{"
+    assert json.loads(codex_hooks.read_text(encoding="utf-8")) == {
+        "hooks": {"UserPromptSubmit": []}
+    }
+    assert not mailbox_cache.mailbox_dir("dev").exists()
+
+
+def test_init_without_the_flag_is_unchanged(client_home: Path) -> None:
+    (client_home / ".codex").mkdir()
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init"])
+
+    assert result.exit_code == 0, result.output
+    assert (client_home / ".claude.json").exists()
+    assert not (client_home / ".claude").exists()
+    assert list((client_home / ".codex").iterdir()) == []
+    assert "mailbox" not in result.output.lower()
+
+
+def test_mailbox_needs_macos_or_linux(client_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (client_home / ".codex").mkdir()
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+
+    result = CliRunner().invoke(cli.main, ["--stage", "dev", "init", "--mailbox"])
+
+    assert result.exit_code == 1
+    assert "macOS and Linux only" in result.output
+    assert not (client_home / ".claude.json").exists()
+    assert not (client_home / ".claude").exists()
+    assert list((client_home / ".codex").iterdir()) == []
+
+
+def test_mailbox_needs_a_known_stage(client_home: Path) -> None:
+    result = CliRunner().invoke(cli.main, ["--stage", "nope", "init", "--mailbox"])
+
+    assert result.exit_code == 1
+    assert "nope" in result.output
+    assert list(client_home.iterdir()) == []

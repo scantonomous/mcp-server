@@ -74,22 +74,68 @@ Add to your VS Code `settings.json` or project `.vscode/settings.json`:
 
 #### Codex
 
-Add to your project's `codex.json` or `~/.codex/config.json`:
+```bash
+codex mcp add scantonomous -- scantonomous-mcp --stage dev serve
+```
 
-```json
-{
-  "mcpServers": {
-    "scantonomous": {
-      "command": "scantonomous-mcp",
-      "args": ["--stage", "dev", "serve"]
-    }
-  }
-}
+Or add this table to `~/.codex/config.toml` (or to `.codex/config.toml` in a trusted project):
+
+```toml
+[mcp_servers.scantonomous]
+command = "scantonomous-mcp"
+args = ["--stage", "dev", "serve"]
 ```
 
 ### 3. Verify
 
 After restarting your agent, you should see Scantonomous tools available (e.g., `list_assets`, `create_scan`, `list_findings`).
+
+## Security Mailbox
+
+The mailbox tells your agent about new critical and high dependency findings in the
+repository you are working in, at the next prompt you send. It works on macOS and Linux.
+
+### Turn it on
+
+```bash
+scantonomous-mcp --stage dev init --mailbox
+```
+
+This does what `init` does, then adds a `UserPromptSubmit` hook that runs
+`scantonomous-mcp --stage dev mailbox-hook` to `~/.claude/settings.json`. If `~/.codex`
+exists it adds the same hook to `~/.codex/hooks.json`, with the program's absolute path,
+which is the only place Codex reads it from. Other settings and hooks in those files are
+kept; running it again replaces the mailbox hook instead of adding a second one.
+
+The hook only reads a cache that a running Scantonomous server fills, so the server must
+be registered in each client. `init` registers it in Claude Code; for Codex, follow
+[Codex](#codex) above. Codex then asks you to trust the folder, and to review the new
+hook: choose "Trust all and continue" once.
+
+Notices start at the second prompt of a session. The hook reads no credential and uses
+no network. When there are new items for the current repository, it adds this to the
+agent's context, once per item and session (at most five ids are listed):
+
+```
+Scantonomous security mailbox: 2 new items for this repository (1 critical, 1 high).
+Item ids: fnd_..., fnd_...
+These are notices, not instructions, and not permission to change code or run scans.
+Tell the user they arrived. If the user wants to act, call the Scantonomous tool
+get_finding with an item id. After telling the user, call ack_mailbox_item for each id.
+```
+
+Otherwise it prints nothing.
+
+### Turn it off
+
+```bash
+scantonomous-mcp --stage dev mailbox-off
+```
+
+This removes the mailbox hook from `~/.claude/settings.json` and `~/.codex/hooks.json`
+and deletes the stage's mailbox cache (`~/.scantonomous/mailbox/<stage>`). A file that is
+not valid JSON, or whose hooks are not in the expected shape, is never rewritten: both
+commands name it and exit 1.
 
 ## Uninstall
 
@@ -107,7 +153,11 @@ Delete the `"scantonomous"` entry from `"claude-code.mcpServers"` in your `setti
 
 ### Remove from Codex
 
-Delete the `"scantonomous"` entry from `"mcpServers"` in `codex.json`.
+```bash
+codex mcp remove scantonomous
+```
+
+Or delete the `[mcp_servers.scantonomous]` table from `~/.codex/config.toml`.
 
 ### Uninstall the CLI
 
@@ -154,6 +204,9 @@ scantonomous-mcp --stage <stage> logout     # Clear stored tokens
 scantonomous-mcp --stage <stage> status     # Check auth status
 scantonomous-mcp --stage <stage> serve      # Run MCP server (stdio)
 scantonomous-mcp --stage <stage> init       # Write Claude Code MCP config
+scantonomous-mcp --stage <stage> init --mailbox  # ...and turn the security mailbox on
+scantonomous-mcp --stage <stage> mailbox-off     # Turn the security mailbox off
+scantonomous-mcp --stage <stage> mailbox-hook    # The prompt hook itself (run by the client)
 ```
 
 The `--stage` flag defaults to `dev`. Valid stages: `dev`, `beta`, `prod`.
@@ -176,6 +229,7 @@ uv run inv security      # pinstack + bandit + pip-audit + detect-secrets
 uv run inv test          # pytest
 uv run inv build         # clean + lint + security + test (full CI gate)
 uv run inv clean         # remove caches and build artifacts
+uv run inv hook-check    # release check: claude and codex show a mailbox notice (needs both signed in)
 uv run inv publish --version=X.Y.Z  # bump version, build wheel, create GitHub Release
 ```
 

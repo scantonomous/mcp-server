@@ -71,7 +71,10 @@ system keychain via the `keyring` library. Token refresh is automatic.
 ```
 src/scantonomous_mcp/
   __init__.py          # version
-  cli.py               # click CLI: login, logout, status, serve, init
+  cli.py               # click CLI: login, logout, status, serve, init [--mailbox],
+                       #   mailbox-off, mailbox-hook
+  hook_install.py      # add/remove the mailbox prompt hook in ~/.claude/settings.json
+                       #   and ~/.codex/hooks.json (init --mailbox, mailbox-off)
   auth.py              # OAuth 2.0 + PKCE, keychain token storage
   client.py            # HTTP client for Scantonomous REST API
   server.py            # MCP server setup and tool registration
@@ -184,7 +187,13 @@ uv run inv release --version=X.Y.Z
 
 This creates a `release/vX.Y.Z` branch, bumps the version in `pyproject.toml` and
 `__init__.py`, syncs `uv.lock`, commits, pushes, and opens a PR. Runs the full build
-gate first.
+gate first, then `uv run inv hook-check` (on the releaser's machine, with
+`init --mailbox` run for prod and `claude` and `codex` signed in: both must show a
+one-item mailbox notice for a scratch repository).
+
+By hand, before releasing: in an interactive Claude Code session and an interactive
+Codex session, in a repository with a mailbox item, check that the notice appears by the
+second prompt.
 
 When the release PR is merged to `main`, the **publish** GitHub Actions workflow
 automatically tags the commit, builds a wheel, and creates a GitHub Release.

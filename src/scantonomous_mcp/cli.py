@@ -14,12 +14,14 @@ from typing import TextIO
 
 import click
 
-from . import mailbox_cache
+from . import hook_install, mailbox_cache
 
 #: The prompt hook gives up, silently, after this many seconds in all.
 HOOK_TIME_LIMIT_SECONDS = 3.0
 #: The prompt hook waits at most this long for ``git remote get-url origin``.
 GIT_TIME_LIMIT_SECONDS = 2
+#: The platforms the security mailbox works on (``sys.platform`` values).
+MAILBOX_PLATFORMS = frozenset({"darwin", "linux"})
 
 
 def _program_on_path(name: str) -> str | None:
@@ -197,14 +199,23 @@ def serve(ctx: click.Context) -> None:
     is_flag=True,
     help="Write to project-level .claude.json instead of global.",
 )
+@click.option(
+    "--mailbox",
+    is_flag=True,
+    help="Also turn on the security mailbox: add its prompt hook to Claude Code and Codex.",
+)
 @click.pass_context
-def init(ctx: click.Context, is_local: bool) -> None:
+def init(ctx: click.Context, is_local: bool, mailbox: bool) -> None:
     """Write MCP server config for Claude Code.
 
     Adds this server to the Claude Code MCP configuration so the agent
     can discover and use Scantonomous tools automatically. Writes to
-    the global config (~/.claude.json) by default.
+    the global config (~/.claude.json) by default. With ``--mailbox`` it then adds
+    the mailbox prompt hook to ``~/.claude/settings.json`` and, when ``~/.codex``
+    exists, to ``~/.codex/hooks.json`` (macOS and Linux only).
     """
+    if mailbox:
+        _check_mailbox_can_run(ctx.obj["stage"])
     killed = _kill_stale_servers()
     if killed:
         click.echo(f"Stopped {killed} running MCP server process(es).", err=True)
@@ -243,6 +254,79 @@ def init(ctx: click.Context, is_local: bool) -> None:
         "Restart Claude Code to pick up the new MCP server configuration.",
         err=True,
     )
+    if mailbox:
+        _install_mailbox_hooks(stage)
+
+
+def _check_mailbox_can_run(stage: str) -> None:
+    """Exit with 1, before anything is written, if the mailbox cannot work here.
+
+    :param stage: The command's ``--stage``.
+    """
+    if sys.platform not in MAILBOX_PLATFORMS:
+        click.echo("Error: the security mailbox works on macOS and Linux only.", err=True)
+        sys.exit(1)
+    try:
+        hook_install.hook_command(stage, absolute=False)
+    except ValueError as e:
+        click.echo(f"Error: {e}.", err=True)
+        sys.exit(1)
+
+
+def _install_mailbox_hooks(stage: str) -> None:
+    """Add the mailbox hook to Claude Code and, if it is installed, Codex; say what to do next.
+
+    :param stage: The command's ``--stage``.
+    """
+    try:
+        claude_path = hook_install.install_claude_hook(stage)
+        click.echo(f"Mailbox hook written to {claude_path}", err=True)
+        codex_path = hook_install.install_codex_hook(stage)
+    except (hook_install.SettingsFileError, FileNotFoundError) as e:
+        click.echo(f"Error: {e}", err=True)
+        sys.exit(1)
+    if codex_path is not None:
+        click.echo(f"Mailbox hook written to {codex_path}", err=True)
+        click.echo("In Codex, trust the folder when it asks,", err=True)
+        click.echo('then choose "Trust all and continue" for the hook once.', err=True)
+        click.echo(
+            'Then register the Scantonomous server in Codex too; see "Codex" in the README.',
+            err=True,
+        )
+    click.echo("Notices start at the second prompt of a session.", err=True)
+
+
+@main.command("mailbox-off")
+@click.pass_context
+def mailbox_off(ctx: click.Context) -> None:
+    """Turn the security mailbox off.
+
+    Removes the mailbox hook from ``~/.claude/settings.json`` and ``~/.codex/hooks.json``
+    and deletes the stage's mailbox cache. A file that cannot be edited safely is left as
+    it was, named, and the command exits 1 after doing the rest.
+    """
+    stage = ctx.obj["stage"]
+    failed = False
+    try:
+        removed = hook_install.remove_hooks()
+    except hook_install.HooksNotRemovedError as e:
+        removed = e.removed
+        for error in e.errors:
+            click.echo(f"Error: {error}", err=True)
+        failed = True
+    for path in removed:
+        click.echo(f"Removed the mailbox hook from {path}", err=True)
+    if not removed and not failed:
+        click.echo("No mailbox hook was registered.", err=True)
+    try:
+        mailbox_cache.clear(stage)
+    except (OSError, ValueError) as e:
+        click.echo(f"Error: could not delete the {stage} mailbox cache: {e}", err=True)
+        failed = True
+    else:
+        click.echo(f"Deleted the {stage} mailbox cache.", err=True)
+    if failed:
+        sys.exit(1)
 
 
 def _require_client_id(ctx: click.Context) -> str:
