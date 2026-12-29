@@ -20,10 +20,12 @@ CLOSED_STATES: Final[frozenset[str]] = frozenset(
 MAX_LIST_LIMIT: Final[int] = 100
 MAX_ACK_IDS: Final[int] = 25
 
-#: Sent with every acknowledgement, since an acknowledged item is not announced again.
+#: Sent with every acknowledgement, since an acknowledged item is not announced again. The
+#: server puts it after the untrusted-data fence, whose content is never instructions.
 ACK_REMINDER: Final[str] = (
-    "Your final reply must tell the user that these items arrived, with their ids. "
-    "Text written between tool calls may not be shown to the user."
+    "Your final reply must tell the user that these items arrived, with the acknowledged ids "
+    "and the count of any others in the notice. Text written between tool calls may not be "
+    "shown to the user."
 )
 
 _ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"fnd_[0-9a-f]{24}")
@@ -95,8 +97,7 @@ def ack_mailbox_item(
     :param client: API client.
     :param stage: The server's stage; names the cache to update.
     :param finding_ids: 1 to 25 finding ids, each ``fnd_`` and 24 hex digits.
-    :returns: ``{"acknowledged": [ids], "reminder": text}``: the ids in the order they were
-        acknowledged, and :data:`ACK_REMINDER`.
+    :returns: ``{"acknowledged": [ids]}``, in the order they were acknowledged.
     :rtype: dict[str, Any]
     :raises ValueError: If *finding_ids* is not a list of 1 to 25 such ids; nothing is
         posted then.
@@ -108,7 +109,7 @@ def ack_mailbox_item(
         client.post(f"/mailbox/{finding_id}/ack")
         _drop_from_cache(stage, [finding_id])
         acknowledged.append(finding_id)
-    return {"acknowledged": acknowledged, "reminder": ACK_REMINDER}
+    return {"acknowledged": acknowledged}
 
 
 def _has_valid_id(entry: object) -> bool:

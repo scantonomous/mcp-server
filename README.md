@@ -114,7 +114,8 @@ trust the Scantonomous mailbox hook (the one running `scantonomous-mcp ... mailb
 
 Notices start at the second prompt of a session. The hook reads no credential and uses
 no network. When there are new items for the current repository, it adds this to the
-agent's context, once per item and session (at most five ids are listed):
+agent's context, once per item and session (at most five ids are listed,
+then the count of the others):
 
 ```
 Scantonomous security mailbox: 2 new items for this repository (1 critical, 1 high).

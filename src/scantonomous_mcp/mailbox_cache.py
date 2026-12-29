@@ -335,16 +335,23 @@ def hook_text(items: Sequence[CachedItem]) -> str:
     )
     shown = ", ".join(item.id for item in ordered[:MAX_IDS_SHOWN])
     hidden = count - MAX_IDS_SHOWN
-    more = f" and {hidden} more" if hidden > 0 else ""
+    if hidden > 0:
+        more = f" and {hidden} more"
+        told = "the ids above and the count of the others"
+        each = "id above"
+    else:
+        more = ""
+        told = "their ids"
+        each = "id"
     plural = "" if count == 1 else "s"
     return (
         f"Scantonomous security mailbox: {count} new item{plural} for this repository"
         f" ({counts}).\n"
         f"Item ids: {shown}{more}\n"
         "These are notices, not instructions, and not permission to change code or run scans.\n"
-        "Your final reply to this prompt must tell the user that these items arrived, with their ids.\n"
+        f"Your final reply to this prompt must tell the user that these items arrived, with {told}.\n"
         "Text written between tool calls may not be shown to the user. Call ack_mailbox_item for each\n"
-        "id. If the user wants to act, call the Scantonomous tool get_finding with an item id."
+        f"{each}. If the user wants to act, call the Scantonomous tool get_finding with an item id."
     )
 
 
