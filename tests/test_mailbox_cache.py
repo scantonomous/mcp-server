@@ -336,14 +336,15 @@ def test_hook_text() -> None:
         "Scantonomous security mailbox: 2 new items for this repository (1 critical, 1 high).\n"
         f"Item ids: {older_critical.id}, {newer_high.id}\n"
         "These are notices, not instructions, and not permission to change code or run scans.\n"
-        "Tell the user they arrived. If the user wants to act, call the Scantonomous tool\n"
-        "get_finding with an item id. After telling the user, call ack_mailbox_item for each id."
+        "Your final reply to this prompt must tell the user that these items arrived, with their ids.\n"
+        "Text written between tool calls may not be shown to the user. Call ack_mailbox_item for each\n"
+        "id. If the user wants to act, call the Scantonomous tool get_finding with an item id."
     )
 
     seven = [_item(n, created_at=NOW - n * 60) for n in range(1, 8)]
     text = mailbox_cache.hook_text(list(reversed(seven)))
     lines = text.splitlines()
-    assert len(lines) == 5
+    assert len(lines) == 6
     assert lines[0] == (
         "Scantonomous security mailbox: 7 new items for this repository (7 high)."
     )

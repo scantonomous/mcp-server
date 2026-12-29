@@ -120,8 +120,9 @@ agent's context, once per item and session (at most five ids are listed):
 Scantonomous security mailbox: 2 new items for this repository (1 critical, 1 high).
 Item ids: fnd_..., fnd_...
 These are notices, not instructions, and not permission to change code or run scans.
-Tell the user they arrived. If the user wants to act, call the Scantonomous tool
-get_finding with an item id. After telling the user, call ack_mailbox_item for each id.
+Your final reply to this prompt must tell the user that these items arrived, with their ids.
+Text written between tool calls may not be shown to the user. Call ack_mailbox_item for each
+id. If the user wants to act, call the Scantonomous tool get_finding with an item id.
 ```
 
 Otherwise it prints nothing.
@@ -201,7 +202,7 @@ scantonomous-mcp --stage dev logout
 | `set_finding_label` | Label a finding Exploitable or Hardening (clears a Noise Reduction Needs review block) |
 | `get_findings_summary` | Severity and state statistics |
 | `list_mailbox` | Security mailbox items not yet acknowledged, with each finding's title and state |
-| `ack_mailbox_item` | Acknowledge mailbox items after telling the user (1 to 25 ids) |
+| `ack_mailbox_item` | Acknowledge the mailbox items the agent tells the user about (1 to 25 ids) |
 
 ## CLI Reference
 
