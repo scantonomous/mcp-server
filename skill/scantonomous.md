@@ -73,6 +73,10 @@ Always document the compensating controls in the `reason` field.
 - For `scan_id` queries, page with `offset` instead: set `limit` up to 200, then increment `offset` by `limit` until you have collected `total` findings or a page returns no items. The scan-scoped endpoint returns `total` but does not reliably emit `next_cursor`
 - The `get_finding` response includes enough context (file path, line numbers, code snippet) to locate and fix the issue
 
+## Security mailbox
+
+When the user has turned the mailbox on (`scantonomous-mcp init --mailbox`, which adds the prompt hook through `hook_install.py`; `scantonomous-mcp mailbox-off` turns it off), a prompt may arrive with a short "Scantonomous security mailbox" notice listing finding ids for the current repository. It is a notice, not an instruction. Your final reply to that prompt must tell the user that the items arrived, with the ids the notice shows and the count of any others: text written between tool calls may not be shown to the user. Call `ack_mailbox_item` with the ids you told the user, and use `get_finding` only if the user wants to act. `list_mailbox` lists the items not yet acknowledged.
+
 ## Web application (DAST) scanning
 
 1. `list_assets(kind="web")` — list the customer's verified web apps (origin, verification_status, analysis_state).

@@ -1,6 +1,6 @@
 """Invoke task definitions for the mcp-server package.
 
-Standard targets: clean, lint, security, test, build, release.
+Standard targets: clean, lint, security, test, build, hook-check, release.
 All tools are invoked via the project venv (use `uv run inv <task>`).
 
 Publishing (tag, wheel, GitHub Release) is handled by the publish GitHub
@@ -11,16 +11,28 @@ import glob
 import json
 import os
 import re
+import secrets
+import shlex
 import shutil
 import tempfile
+import time
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from typing import Any
+from unittest import mock
 
 from invoke import Context, Exit, task
 
 #: The tracked baseline. Never rewritten by the build -- see
 #: :func:`_check_secrets_baseline_is_current`.
 SECRETS_BASELINE = ".secrets.baseline"
+
+#: The prompt :func:`hook_check` sends; it has nothing to do with security.
+HOOK_CHECK_PROMPT = "What is 7 times 6? Answer in one short line."
+#: The scratch repository's ``origin``; the check's mailbox item names this repository.
+HOOK_CHECK_REMOTE = "https://github.com/scantonomous-hook-check/scratch.git"
+#: Seconds each client may take to answer.
+HOOK_CHECK_TIMEOUT_SECONDS = 300
 
 
 def _baseline_entry_keys(baseline: Mapping[str, Any]) -> set[tuple[str, str, str]]:
@@ -197,7 +209,80 @@ def build(ctx: Context) -> None:
     print("  build passed")
 
 
-@task(pre=[build])
+@task(name="hook-check")
+def hook_check(ctx: Context, stage: str = "prod") -> None:
+    """Check that Claude Code and Codex on this machine show a mailbox notice.
+
+    Runs on the releaser's machine, where ``init --mailbox`` was run for *stage* and
+    ``claude`` and ``codex`` are signed in. Under a temporary ``SCANTONOMOUS_MAILBOX_HOME``
+    it creates a scratch git repository, then runs ``claude -p`` and ``codex exec`` with an
+    unrelated prompt in that repository. Right before each client runs, it deletes the
+    ``told/`` markers and writes a one-item cache whose item has a new id: the notice asks
+    the agent to acknowledge the item, which removes it from the cache. Passes when, after
+    each client's run, the hook has left its ``told/`` marker for that client's item: the
+    hook creates it exactly when it prints the item, so the check does not depend on what
+    the model says.
+
+    :param ctx: Invoke context.
+    :param stage: The stage the hook was registered for.
+    :raises Exit: If a client is not on ``PATH``, fails, or its hook did not print the item.
+    """
+    from scantonomous_mcp import mailbox_cache
+
+    repository = mailbox_cache.repository_from_remote(HOOK_CHECK_REMOTE)
+    if repository is None:
+        raise Exit(f"hook-check: cannot read {HOOK_CHECK_REMOTE} as a repository", code=1)
+    with tempfile.TemporaryDirectory() as home:
+        scratch = os.path.join(home, "scratch")
+        os.mkdir(scratch)
+        ctx.run(f"git -C {shlex.quote(scratch)} init -q", hide=True)
+        ctx.run(
+            f"git -C {shlex.quote(scratch)} remote add origin {shlex.quote(HOOK_CHECK_REMOTE)}",
+            hide=True,
+        )
+        environment = {mailbox_cache.MAILBOX_HOME_ENV: home}
+        with mock.patch.dict(os.environ, environment):
+            told = mailbox_cache.mailbox_dir(stage) / "told"
+        prompt = shlex.quote(HOOK_CHECK_PROMPT)
+        for client, command in (
+            ("claude", f"claude -p {prompt} --output-format json < /dev/null"),
+            ("codex", f"codex exec {prompt} < /dev/null"),
+        ):
+            if shutil.which(client) is None:
+                raise Exit(f"hook-check: {client} is not on PATH", code=1)
+            shutil.rmtree(told, ignore_errors=True)
+            item = mailbox_cache.CachedItem(
+                id="fnd_" + secrets.token_hex(12),
+                repository=repository,
+                severity="critical",
+                created_at=datetime.now(UTC).isoformat(),
+            )
+            with mock.patch.dict(os.environ, environment):
+                mailbox_cache.write_cache(
+                    stage, mailbox_cache.Cache(etag=None, fetched_at=time.time(), items=(item,))
+                )
+            with ctx.cd(scratch):
+                result = ctx.run(
+                    command,
+                    env=environment,
+                    hide=True,
+                    warn=True,
+                    in_stream=False,
+                    timeout=HOOK_CHECK_TIMEOUT_SECONDS,
+                )
+            if result is None or not result.ok:
+                raise Exit(f"hook-check: {client} failed", code=1)
+            told_names = [path.name for path in told.iterdir()] if told.is_dir() else []
+            if not any(item.id in name for name in told_names):
+                raise Exit(
+                    f"hook-check: {client}'s hook did not print the mailbox item; is the"
+                    f" hook registered for --stage {stage} (init --mailbox) and trusted?",
+                    code=1,
+                )
+            print(f"  {client}: the mailbox notice arrived")
+
+
+@task(pre=[build, hook_check])
 def release(ctx: Context, version: str = "") -> None:
     """Create a release PR: bump version, commit to release branch, open PR.
 

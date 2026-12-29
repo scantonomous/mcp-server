@@ -139,3 +139,42 @@ class TestScantonomousClient:
         assert first == "acct-456"
         assert second == "acct-456"
         assert mock_req.call_count == 1  # only one HTTP call, second was cached
+
+    def test_conditional_get(self) -> None:
+        client = self._make_client()
+        etag = '"0123456789abcdef-7"'
+
+        not_modified = MagicMock()
+        not_modified.status_code = 304
+        with patch.object(client._http, "request", return_value=not_modified) as mock_req:
+            result = client.get_conditional("/mailbox", etag)
+
+        assert result == (304, etag, None)
+        not_modified.json.assert_not_called()
+        args, kwargs = mock_req.call_args
+        assert args == ("GET", "https://api.dev.scantonomous.ai/v1/mailbox")
+        assert kwargs["headers"] == {
+            "Authorization": "Bearer fake-token",
+            "If-None-Match": etag,
+        }
+
+        ok = MagicMock()
+        ok.status_code = 200
+        ok.headers = httpx.Headers({"ETag": '"0123456789abcdef-8"'})
+        ok.json.return_value = {"version": 8, "items": []}
+        with patch.object(client._http, "request", return_value=ok) as mock_req:
+            result = client.get_conditional("/mailbox", None)
+
+        assert result == (200, '"0123456789abcdef-8"', {"version": 8, "items": []})
+        assert mock_req.call_args[1]["headers"] == {"Authorization": "Bearer fake-token"}
+
+        throttled = MagicMock()
+        throttled.status_code = 429
+        throttled.json.return_value = {"message": "slow down"}
+        with patch.object(client._http, "request", return_value=throttled):
+            with pytest.raises(ApiError) as exc_info:
+                client.get_conditional("/mailbox", etag)
+
+        assert exc_info.value.status_code == 429
+        assert exc_info.value.payload == {"message": "slow down"}
+        assert "slow down" in str(exc_info.value)

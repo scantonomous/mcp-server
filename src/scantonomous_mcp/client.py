@@ -92,6 +92,30 @@ class ScantonomousClient:
         """
         return self._request("PATCH", path, json_body=body)
 
+    def get_conditional(self, path: str, etag: str | None) -> tuple[int, str | None, Any]:
+        """Make an authenticated GET that the server may answer with 304 Not Modified.
+
+        :param path: API path (e.g. ``/mailbox``).
+        :param etag: The ``ETag`` of the last answer, sent as ``If-None-Match`` exactly as
+            stored, or ``None`` to send no such header.
+        :returns: ``(304, etag, None)`` when the server answers 304 (no body is read);
+            otherwise the status code, the response's ``ETag`` header (or ``None``) and the
+            parsed JSON body.
+        :rtype: tuple[int, str | None, Any]
+        :raises ApiError: On a status of 400 or more.
+        """
+        token = self._auth.get_id_token()
+        headers = {"Authorization": f"Bearer {token}"}
+        if etag is not None:
+            headers["If-None-Match"] = etag
+
+        resp = self._http.request("GET", f"{self.base_url}{path}", headers=headers)
+
+        if resp.status_code == 304:
+            return 304, etag, None
+        _raise_for_error(resp)
+        return resp.status_code, resp.headers.get("ETag"), resp.json()
+
     def _request(
         self,
         method: str,
@@ -112,26 +136,36 @@ class ScantonomousClient:
 
         resp = self._http.request(method, url, **kwargs)
 
-        if resp.status_code >= 400:
-            payload: dict[str, Any] | None = None
-            try:
-                parsed = resp.json()
-            except (json.JSONDecodeError, ValueError):
-                detail = resp.text
-            else:
-                # SCA-280: keep the full structured payload so callers
-                # can surface server-side fields like denied_asset_id /
-                # quota that the batch policy returns on partial-asset
-                # rejections. Non-dict JSON (rare; arrays, etc.) is
-                # left as None and falls through to the text detail.
-                if isinstance(parsed, dict):
-                    payload = parsed
-                    detail = str(parsed.get("message", resp.text))
-                else:
-                    detail = resp.text
-            raise ApiError(resp.status_code, detail, payload=payload)
+        _raise_for_error(resp)
 
         if resp.status_code == 204:
             return {}
 
         return resp.json()
+
+
+def _raise_for_error(resp: httpx.Response) -> None:
+    """Raise :class:`ApiError` for a response whose status is 400 or more.
+
+    :param resp: The response to check.
+    :raises ApiError: If the status code is 400 or more.
+    """
+    if resp.status_code < 400:
+        return
+    payload: dict[str, Any] | None = None
+    try:
+        parsed = resp.json()
+    except (json.JSONDecodeError, ValueError):
+        detail = resp.text
+    else:
+        # SCA-280: keep the full structured payload so callers
+        # can surface server-side fields like denied_asset_id /
+        # quota that the batch policy returns on partial-asset
+        # rejections. Non-dict JSON (rare; arrays, etc.) is
+        # left as None and falls through to the text detail.
+        if isinstance(parsed, dict):
+            payload = parsed
+            detail = str(parsed.get("message", resp.text))
+        else:
+            detail = resp.text
+    raise ApiError(resp.status_code, detail, payload=payload)
